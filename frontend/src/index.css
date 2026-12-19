@@ -2,14 +2,14 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Theme tokens — Antigravity-inspired clean minimal light palette */
+/* Theme tokens — Antigravity-inspired sleek light palette with fine thin borders */
 :root,
 :root[data-theme="light"] {
-  --bg-app: #f7f8fa;
+  --bg-app: #f4f6f9;
   --bg-surface: #ffffff;
-  --bg-subtle: #f3f4f6;
-  --bg-muted: #f9fafb;
-  --border-subtle: rgba(15, 23, 42, 0.08);
+  --bg-subtle: #f1f3f7;
+  --bg-muted: #f8f9fb;
+  --border-subtle: rgba(15, 23, 42, 0.085);
   --border-strong: rgba(15, 23, 42, 0.14);
   --text-primary: #0f172a;
   --text-secondary: #475569;
@@ -19,7 +19,7 @@
   --accent-soft: #eef2ff;
   --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.03);
   --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
-  --shadow-md: 0 6px 16px -4px rgba(15, 23, 42, 0.07), 0 2px 6px -2px rgba(15, 23, 42, 0.03);
+  --shadow-md: 0 8px 20px -6px rgba(15, 23, 42, 0.08), 0 2px 6px -2px rgba(15, 23, 42, 0.03);
 }
 
 html,
@@ -117,13 +117,21 @@ body.resizing-row * {
   .saas-card {
     background-color: var(--bg-surface);
     border: 1px solid var(--border-subtle);
-    border-radius: 8px;
+    border-radius: 14px;
     box-shadow: var(--shadow-xs);
+  }
+
+  .studio-pane {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 14px;
+    box-shadow: var(--shadow-xs);
+    overflow: hidden;
   }
 
   .saas-input {
     border: 1px solid var(--border-strong);
-    border-radius: 6px;
+    border-radius: 10px;
     background-color: var(--bg-surface);
     color: var(--text-primary);
     transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
@@ -132,7 +140,7 @@ body.resizing-row * {
   .saas-input:focus {
     outline: none;
     border-color: var(--accent);
-    box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.14);
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12);
   }
 }
 

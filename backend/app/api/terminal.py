@@ -11,6 +11,9 @@ from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from app.schemas.common import utc_now
+from app.schemas.session import generate_sandbox_proxy_token, is_scoped_sandbox_token
+
 router = APIRouter(tags=["terminal"])
 
 _IGNORED_ENTRIES = {".git", "__pycache__", ".pytest_cache", "node_modules"}
@@ -140,7 +143,23 @@ async def _record_command_telemetry(
 ) -> None:
     is_test = any(
         tok in entered.lower()
-        for tok in ("pytest", "unittest", "npm test", "go test")
+        for tok in (
+            "pytest",
+            "unittest",
+            "npm test",
+            "vitest",
+            "jest",
+            "node --test",
+            "go test",
+            "cargo test",
+            "mvn test",
+            "gradle test",
+            "dotnet test",
+            "ctest",
+            "make test",
+            "rspec",
+            "phpunit",
+        )
     )
     if is_test:
         await telemetry.record(
@@ -169,23 +188,34 @@ async def terminal_websocket(websocket: WebSocket, session_id: str) -> None:
     if session is None:
         await websocket.close(code=4404, reason="Session not found")
         return
+    if session.status in {"EXPIRED", "COMPLETED"} or (
+        session.expires_at is not None and utc_now() > session.expires_at
+    ):
+        await websocket.close(code=4410, reason="Session expired or completed")
+        return
 
     await websocket.accept()
     settings = websocket.app.state.settings
     terminals = websocket.app.state.terminals
     telemetry = websocket.app.state.telemetry
 
-    candidate_key = (
-        session.candidate_api_key
-        if session.sandbox_gemini_api_enabled and session.candidate_api_key
-        else None
-    )
+    sandbox_token: str | None = None
+    if session.sandbox_gemini_api_enabled:
+        if is_scoped_sandbox_token(session.candidate_sandbox_token):
+            sandbox_token = (session.candidate_sandbox_token or "").strip()
+        elif is_scoped_sandbox_token(session.candidate_api_key):
+            sandbox_token = (session.candidate_api_key or "").strip()
+        else:
+            sandbox_token = generate_sandbox_proxy_token()
+            session.candidate_sandbox_token = sandbox_token
+            await repo.save_session(session)
+
     workspace_repo = settings.workspace_repo_dir(session_id)
     term = terminals.get_or_create(
         session_id,
         workspace_repo,
         api_base_url=settings.public_api_base_url,
-        candidate_api_key=candidate_key,
+        candidate_api_key=sandbox_token,
     )
     term.seed_banner_once(_build_workspace_banner(workspace_repo))
     await term.ensure_started()
@@ -211,8 +241,20 @@ async def terminal_websocket(websocket: WebSocket, session_id: str) -> None:
     try:
         while True:
             raw = await websocket.receive_text()
-            frame = json.loads(raw)
+            try:
+                frame = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if not isinstance(frame, dict):
+                continue
             msg_type = frame.get("type")
+
+            if msg_type == "input" and session.expires_at is not None and utc_now() > session.expires_at:
+                await websocket.send_json(
+                    {"type": "output", "data": "\r\n\x1b[31mSession time limit expired.\x1b[0m\r\n"}
+                )
+                await websocket.close(code=4410, reason="Session expired")
+                break
 
             if msg_type == "ping":
                 await websocket.send_json({"type": "pong"})

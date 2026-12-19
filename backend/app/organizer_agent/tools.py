@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import difflib
 import json
-import os
 import py_compile
 import shlex
+import shutil
 import subprocess
 import sys
+import threading
+import tomllib
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+import yaml
 
 from app.ingestion.git_ops import (
     cleanup_ephemeral_build_artifacts,
@@ -19,7 +24,17 @@ from app.ingestion.git_ops import (
     initialize_clean_baseline,
     is_ephemeral_artifact_path,
 )
+from app.languages import ALLOWED_SAFE_TEST_EXECUTABLES
+from app.logging_utils import get_logger
+from app.memory.guardrails import check_problem_brief_spoilers
+from app.memory.schemas import WorkspaceGuardrails
 from app.middleware.path_jail import resolve_jailed_path
+from app.organizer_agent.cancellation import AgentRunCancelledError
+from app.organizer_agent.dossier import (
+    AssessmentDossier,
+    build_assessment_dossier_from_scenario,
+    save_assessment_dossier,
+)
 from app.organizer_agent.schemas import AgentStepCitation
 from app.schemas.assessment import AssessmentConfig
 from app.schemas.incident import (
@@ -29,9 +44,13 @@ from app.schemas.incident import (
     InjectedDefect,
     SocraticHintTier,
 )
+from app.terminal.env_scrubber import build_safe_subprocess_env
+
+logger = get_logger("organizer_agent.tools", plane="PLANE_A")
 
 IGNORED_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", "node_modules", ".venv"})
-ALLOWED_TEST_RUNNERS = frozenset({"pytest", "python", "python3"})
+ALLOWED_TEST_RUNNERS = ALLOWED_SAFE_TEST_EXECUTABLES
+_FORBIDDEN_SHELL_TOKENS = frozenset({";", "&&", "||", "|", "`", "$("})
 FORBIDDEN_WORKSPACE_PATTERNS = (
     "hidden_verification",
     "test_hidden",
@@ -56,17 +75,36 @@ class StagedWorkspaceToolbox:
         ground_truth_dir: Path,
         assessment: AssessmentConfig,
         allow_writes: bool,
+        cancel_event: threading.Event | None = None,
+        guardrails: WorkspaceGuardrails | None = None,
+        on_step: Callable[[AgentStepCitation], None] | None = None,
     ) -> None:
         self.repo_dir = repo_dir.resolve()
         self.ground_truth_dir = ground_truth_dir.resolve()
         self.assessment = assessment
         self.allow_writes = allow_writes
+        self.cancel_event = cancel_event
+        self.guardrails: WorkspaceGuardrails = guardrails or WorkspaceGuardrails()
+        self._on_step = on_step
         self.steps: list[AgentStepCitation] = []
         self.files_changed: list[str] = []
         self.scenario_updated: bool = False
         self.latest_ticket: IncidentTicket | None = None
         self.latest_ground_truth: GroundTruthIncident | None = None
+        self.latest_dossier: AssessmentDossier | None = None
         self.updated_problem_statement_md: str | None = None
+
+    def check_cancelled(self) -> None:
+        """Halt immediately with a cited CANCELLED step if the organizer stopped the run."""
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            if not any(s.action == "CANCELLED" for s in self.steps):
+                self._record_step(
+                    action="CANCELLED",
+                    tool_name="cancellation",
+                    summary="Stopped by organizer",
+                    status="info",
+                )
+            raise AgentRunCancelledError("Stopped by organizer")
 
     def _record_step(
         self,
@@ -92,6 +130,11 @@ class StagedWorkspaceToolbox:
             detail=(detail[:3800] if detail else None),
         )
         self.steps.append(step)
+        if self._on_step is not None:
+            try:
+                self._on_step(step)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("on_step callback failed: %s", exc)
         return step
 
     def record_thought(self, summary: str, detail: str | None = None) -> None:
@@ -117,6 +160,28 @@ class StagedWorkspaceToolbox:
         rel = resolved.relative_to(self.repo_dir).as_posix()
         return resolved, rel
 
+    def _jail_ground_truth(self, raw_path: str) -> tuple[Path, str]:
+        """Strictly jail a Plane A relative path inside `self.ground_truth_dir`."""
+        cleaned = (raw_path or "").strip().replace("\\", "/").lstrip("./")
+        if not cleaned or "\x00" in cleaned:
+            raise ValueError("Hidden suite path must be a non-empty relative path.")
+        parts = PurePosixPath(cleaned).parts
+        if any(p == ".." for p in parts) or cleaned.startswith("/") or (parts and ":" in parts[0]):
+            raise ValueError(f"Unsafe Plane A path rejected: {raw_path!r}")
+        if ".git" in parts:
+            raise ValueError("Direct access to .git metadata is forbidden.")
+        # Reject symlinks anywhere along the un-resolved chain inside ground_truth_dir
+        probe = self.ground_truth_dir
+        for part in parts:
+            probe = probe / part
+            if probe.is_symlink():
+                raise ValueError(f"Symbolic links are forbidden in Plane A: {raw_path!r}")
+        resolved = resolve_jailed_path(self.ground_truth_dir, cleaned)
+        if not resolved.is_relative_to(self.ground_truth_dir):
+            raise ValueError(f"Path escapes Plane A ground truth directory: {raw_path!r}")
+        rel = resolved.relative_to(self.ground_truth_dir).as_posix()
+        return resolved, rel
+
     def _track_changed(self, rel_path: str) -> None:
         if not is_ephemeral_artifact_path(rel_path) and rel_path not in self.files_changed:
             self.files_changed.append(rel_path)
@@ -127,6 +192,7 @@ class StagedWorkspaceToolbox:
 
     def list_files(self, subdir: str = "") -> dict[str, Any]:
         """List relative file paths inside the staged repository."""
+        self.check_cancelled()
         if not self.repo_dir.is_dir():
             self._record_step(
                 action="LIST_FILES",
@@ -158,6 +224,7 @@ class StagedWorkspaceToolbox:
 
     def read_file(self, path: str, max_chars: int = 12000) -> dict[str, Any]:
         """Read a UTF-8 text file inside the staged repository."""
+        self.check_cancelled()
         try:
             target, rel = self._jail(path)
             if not target.is_file():
@@ -196,6 +263,7 @@ class StagedWorkspaceToolbox:
 
     def search_code(self, query: str) -> dict[str, Any]:
         """Case-insensitive substring search across staged workspace files."""
+        self.check_cancelled()
         needle = (query or "").strip()
         if not needle:
             return {"matches": [], "error": "Empty search query"}
@@ -228,6 +296,77 @@ class StagedWorkspaceToolbox:
         )
         return {"query": needle, "matches": matches}
 
+    def read_hidden_suite(self, filename: str = "", max_chars: int = 12000) -> dict[str, Any]:
+        """Organizer-only Plane A tool to list or read staged hidden tests & answer keys."""
+        self.check_cancelled()
+        cleaned = (filename or "").strip()
+        if not cleaned:
+            files: list[str] = []
+            if self.ground_truth_dir.is_dir():
+                for p in sorted(self.ground_truth_dir.rglob("*")):
+                    if not p.is_file() or p.is_symlink():
+                        continue
+                    rel_parts = p.relative_to(self.ground_truth_dir).parts
+                    if any(part in IGNORED_DIRS for part in rel_parts):
+                        continue
+                    rel = p.relative_to(self.ground_truth_dir).as_posix()
+                    if is_ephemeral_artifact_path(rel):
+                        continue
+                    files.append(rel)
+            self._record_step(
+                action="READ_FILE",
+                tool_name="read_hidden_suite",
+                summary=(
+                    f"Listed Plane A hidden suite ({len(files)} file"
+                    f"{'s' if len(files) != 1 else ''})"
+                ),
+                status="done" if files else "info",
+                detail="\n".join(files[:80]) if files else "(no Plane A scenario files saved yet)",
+            )
+            return {"files": files[:100], "count": len(files)}
+
+        try:
+            target, rel = self._jail_ground_truth(cleaned)
+            if not target.is_file() and not rel.startswith("hidden_verification_suite/"):
+                alt_target, alt_rel = self._jail_ground_truth(f"hidden_verification_suite/{rel}")
+                if alt_target.is_file():
+                    target, rel = alt_target, alt_rel
+        except ValueError as exc:
+            self._record_step(
+                action="READ_FILE",
+                tool_name="read_hidden_suite",
+                summary=f"Rejected hidden suite read: {exc}",
+                target_path=cleaned,
+                status="error",
+            )
+            return {"error": str(exc)}
+
+        if not target.is_file():
+            self._record_step(
+                action="READ_FILE",
+                tool_name="read_hidden_suite",
+                summary=f"Hidden suite file not found: {rel}",
+                target_path=rel,
+                status="error",
+            )
+            return {"error": f"Hidden suite file not found: {rel}"}
+
+        text = target.read_text(encoding="utf-8", errors="replace")
+        line_count = len(text.splitlines())
+        truncated = len(text) > max_chars
+        self._record_step(
+            action="READ_FILE",
+            tool_name="read_hidden_suite",
+            summary=f"Read Plane A artifact {rel} ({line_count} lines)",
+            target_path=rel,
+        )
+        return {
+            "path": rel,
+            "lines": line_count,
+            "truncated": truncated,
+            "content": text[:max_chars],
+        }
+
     # ------------------------------------------------------------------
     # Write & Execution tools (available ONLY in Coding Agent mode)
     # ------------------------------------------------------------------
@@ -250,6 +389,7 @@ class StagedWorkspaceToolbox:
 
     def write_file(self, path: str, content: str) -> dict[str, Any]:
         """Create or overwrite a file in the staged workspace and check Python syntax."""
+        self.check_cancelled()
         blocked = self._require_write_access("write_file")
         if blocked:
             return blocked
@@ -266,21 +406,29 @@ class StagedWorkspaceToolbox:
             return {"error": str(exc)}
 
         if _is_forbidden_hidden_path(rel):
-            msg = (
-                f"Blocked writing '{rel}' into the candidate workspace. "
-                "Hidden verification tests and answer keys must NEVER be placed inside the "
-                "candidate repo — pass hidden_test_code and hidden_test_filename to "
-                "save_assessment_scenario() instead so they stay isolated in Plane A."
-            )
+            if self.guardrails.enforce_hidden_test_isolation:
+                msg = (
+                    f"Blocked writing '{rel}' into the candidate workspace. "
+                    "Hidden verification tests and answer keys must NEVER be placed inside the "
+                    "candidate repo — pass hidden_test_code and hidden_test_filename to "
+                    "save_assessment_scenario() instead so they stay isolated in Plane A."
+                )
+                self._record_step(
+                    action="BLOCKED",
+                    tool_name="write_file",
+                    summary=f"Kept {rel} out of candidate workspace (use save_assessment_scenario)",
+                    target_path=rel,
+                    status="info",
+                    detail=msg,
+                )
+                return {"error": msg}
             self._record_step(
-                action="BLOCKED",
+                action="GUARDRAIL",
                 tool_name="write_file",
-                summary=f"Kept {rel} out of candidate workspace (use save_assessment_scenario)",
+                summary=f"Hidden-test isolation guardrail relaxed; allowing write to {rel}",
                 target_path=rel,
                 status="info",
-                detail=msg,
             )
-            return {"error": msg}
 
         if is_ephemeral_artifact_path(rel):
             return {"error": f"Refused to write cache/bytecode artifact: {rel}"}
@@ -298,11 +446,45 @@ class StagedWorkspaceToolbox:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
 
-        # Validate Python syntax so we never leave trivial syntax errors
-        if target.suffix.lower() == ".py":
-            try:
-                py_compile.compile(str(target), doraise=True)
-            except py_compile.PyCompileError as exc:
+        # Validate multi-language syntax when guardrail is enabled
+        if self.guardrails.enforce_no_syntax_errors:
+            suffix = target.suffix.lower()
+            syntax_err: str | None = None
+            if suffix == ".py":
+                try:
+                    py_compile.compile(str(target), doraise=True)
+                except py_compile.PyCompileError as exc:
+                    syntax_err = f"Python syntax error in {rel}: {exc}"
+            elif suffix == ".json":
+                try:
+                    json.loads(content)
+                except json.JSONDecodeError as exc:
+                    syntax_err = f"JSON parse error in {rel}: {exc}"
+            elif suffix in {".yaml", ".yml"}:
+                try:
+                    list(yaml.safe_load_all(content))
+                except yaml.YAMLError as exc:
+                    syntax_err = f"YAML parse error in {rel}: {exc}"
+            elif suffix == ".toml":
+                try:
+                    tomllib.loads(content)
+                except tomllib.TOMLDecodeError as exc:
+                    syntax_err = f"TOML parse error in {rel}: {exc}"
+            elif suffix in {".js", ".mjs", ".cjs"} and shutil.which("node"):
+                chk = subprocess.run(
+                    [shutil.which("node") or "node", "--check", str(target)],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                if chk.returncode != 0:
+                    syntax_err = (
+                        f"JavaScript syntax error in {rel}: "
+                        f"{(chk.stderr or chk.stdout).strip()[:400]}"
+                    )
+
+            if syntax_err is not None:
                 # Revert broken syntax automatically
                 if existed:
                     target.write_text("\n".join(old_lines) + "\n", encoding="utf-8")
@@ -311,12 +493,20 @@ class StagedWorkspaceToolbox:
                 self._record_step(
                     action="SYNTAX_ERROR",
                     tool_name="write_file",
-                    summary=f"Rejected Python syntax error in {rel} (reverted)",
+                    summary=f"Rejected syntax error in {rel} (reverted)",
                     target_path=rel,
                     status="error",
-                    detail=str(exc),
+                    detail=syntax_err,
                 )
-                return {"error": f"Python syntax error in {rel}: {exc}"}
+                return {"error": syntax_err}
+        else:
+            self._record_step(
+                action="GUARDRAIL",
+                tool_name="write_file",
+                summary=f"Syntax validation guardrail relaxed for {rel}",
+                target_path=rel,
+                status="info",
+            )
 
         self._track_changed(rel)
         verb = "Updated" if existed else "Created"
@@ -332,6 +522,7 @@ class StagedWorkspaceToolbox:
 
     def edit_file(self, path: str, old_text: str, new_text: str) -> dict[str, Any]:
         """Replace an exact snippet inside an existing staged file."""
+        self.check_cancelled()
         blocked = self._require_write_access("edit_file")
         if blocked:
             return blocked
@@ -365,6 +556,7 @@ class StagedWorkspaceToolbox:
 
     def delete_file(self, path: str) -> dict[str, Any]:
         """Delete a file from the staged workspace."""
+        self.check_cancelled()
         blocked = self._require_write_access("delete_file")
         if blocked:
             return blocked
@@ -388,11 +580,21 @@ class StagedWorkspaceToolbox:
 
     def run_tests(self, command: str = "pytest -q") -> dict[str, Any]:
         """Run a safe test/verification command inside the staged workspace."""
+        self.check_cancelled()
         blocked = self._require_write_access("run_tests")
         if blocked:
             return blocked
+        raw_cmd = (command or "").strip() or "pytest -q"
+        if any(tok in raw_cmd for tok in _FORBIDDEN_SHELL_TOKENS):
+            self._record_step(
+                action="RUN_TESTS",
+                tool_name="run_tests",
+                summary="Blocked shell chaining tokens in verification command",
+                status="error",
+            )
+            return {"error": "Shell chaining metacharacters (;, &&, |, backticks) are not allowed."}
         try:
-            parts = shlex.split(command.strip() or "pytest -q")
+            parts = shlex.split(raw_cmd)
         except ValueError as exc:
             return {"error": f"Invalid command syntax: {exc}"}
         if not parts:
@@ -403,51 +605,105 @@ class StagedWorkspaceToolbox:
             self._record_step(
                 action="RUN_TESTS",
                 tool_name="run_tests",
-                summary=f"Blocked unsupported command '{parts[0]}' (use pytest or python)",
+                summary=f"Blocked unsupported command '{parts[0]}'",
                 status="error",
             )
-            return {"error": "Only pytest or python verification commands are permitted."}
+            return {
+                "error": (
+                    f"Command '{parts[0]}' is not in the allowed verification runners "
+                    "(pytest, python, node, npm, npx, go, cargo, javac, java, mvn, gradle, "
+                    "g++, gcc, clang++, cmake, ctest, make, dotnet, ruby, rspec, php, phpunit, bash)."
+                )
+            }
 
         if executable == "pytest":
             cmd = [sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", *parts[1:]]
-        else:
+        elif executable in {"python", "python3"}:
             cmd = [sys.executable, "-B", *parts[1:]]
+        else:
+            resolved_bin = shutil.which(parts[0])
+            if not resolved_bin:
+                msg = (
+                    f"Runtime '{parts[0]}' is not installed on this host. "
+                    "You can still author the code & tests cleanly; install the toolchain locally "
+                    "or deploy with Cloud Run multi-language runtimes to execute it."
+                )
+                self._record_step(
+                    action="RUN_TESTS",
+                    tool_name="run_tests",
+                    summary=f"Runtime '{parts[0]}' not installed on this host",
+                    status="info",
+                    detail=msg,
+                )
+                return {"command": raw_cmd, "exit_code": 127, "output": msg}
+            cmd = [resolved_bin, *parts[1:]]
 
-        run_env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+        run_env = build_safe_subprocess_env(self.repo_dir)
+        stdout_text = ""
+        stderr_text = ""
+        returncode = 0
+        stop_watcher = threading.Event()
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 cmd,
                 cwd=str(self.repo_dir),
                 env=run_env,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=30,
-                check=False,
             )
-        except subprocess.TimeoutExpired:
-            self._record_step(
-                action="RUN_TESTS",
-                tool_name="run_tests",
-                summary=f"Test command timed out: {command}",
-                status="error",
-            )
-            return {"error": "Test execution timed out after 30s."}
+            watcher_thread: threading.Thread | None = None
+            if self.cancel_event is not None:
+                cancel_ev = self.cancel_event
+
+                def _watch_cancel() -> None:
+                    while not stop_watcher.is_set():
+                        if cancel_ev.is_set():
+                            try:
+                                proc.kill()
+                            except OSError:
+                                pass
+                            return
+                        stop_watcher.wait(0.1)
+
+                watcher_thread = threading.Thread(target=_watch_cancel, daemon=True)
+                watcher_thread.start()
+
+            try:
+                stdout_text, stderr_text = proc.communicate(timeout=30)
+                returncode = proc.returncode if proc.returncode is not None else 1
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                self._record_step(
+                    action="RUN_TESTS",
+                    tool_name="run_tests",
+                    summary=f"Test command timed out: {command}",
+                    status="error",
+                )
+                return {"error": "Test execution timed out after 30s."}
+            finally:
+                stop_watcher.set()
+                if watcher_thread is not None:
+                    watcher_thread.join(timeout=1.0)
         finally:
             cleanup_ephemeral_build_artifacts(self.repo_dir)
 
-        output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+        self.check_cancelled()
+
+        output = ((stdout_text or "") + "\n" + (stderr_text or "")).strip()
         tail = output[-2000:] if output else "(no output)"
-        status_label = "passed" if proc.returncode == 0 else f"exited {proc.returncode}"
+        status_label = "passed" if returncode == 0 else f"exited {returncode}"
         self._record_step(
             action="RUN_TESTS",
             tool_name="run_tests",
             summary=f"Ran `{command}` ({status_label})",
-            status="done" if proc.returncode == 0 else "info",
+            status="done" if returncode == 0 else "info",
             detail=tail,
         )
         return {
             "command": command,
-            "exit_code": proc.returncode,
+            "exit_code": returncode,
             "output": tail,
         }
 
@@ -463,10 +719,19 @@ class StagedWorkspaceToolbox:
         expected_diagnostic_steps: list[str] | None = None,
         hidden_test_filename: str = "test_hidden_verification.py",
         hidden_test_code: str = "",
+        hidden_test_command: str = "",
         clues: list[str] | None = None,
         severity: str = "SEV2",
+        executive_overview: str = "",
+        what_was_built_or_injected: str = "",
+        how_candidate_is_evaluated: str = "",
+        proficiency_rubric_json: str = "",
+        reference_solution_walkthrough: str = "",
+        hidden_tests_explained: list[str] | None = None,
+        file_summaries: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        """Commit workspace changes and persist Plane A Ticket, Answer Key & Hidden Tests."""
+        """Commit workspace changes and persist Plane A Ticket, Answer Key, Dossier & Hidden Tests."""
+        self.check_cancelled()
         blocked = self._require_write_access("save_assessment_scenario")
         if blocked:
             return blocked
@@ -501,34 +766,53 @@ class StagedWorkspaceToolbox:
             acceptance_criteria=clean_ac,
         )
 
-        # Write hidden verification suite strictly in Plane A
+        # Write hidden verification suite strictly in Plane A (language-agnostic)
         self.ground_truth_dir.mkdir(parents=True, exist_ok=True)
         suite_dir = self.ground_truth_dir / "hidden_verification_suite"
         suite_dir.mkdir(parents=True, exist_ok=True)
 
         clean_test_name = Path(hidden_test_filename or "test_hidden_verification.py").name
-        if not clean_test_name.startswith("test_"):
-            clean_test_name = f"test_{clean_test_name}"
-        if not clean_test_name.endswith(".py"):
-            clean_test_name = f"{clean_test_name}.py"
+        if not clean_test_name or clean_test_name in {".", ".."}:
+            clean_test_name = "test_hidden_verification.py"
+
+        parsed_custom_cmd: list[str] = []
+        if hidden_test_command and hidden_test_command.strip():
+            try:
+                toks = shlex.split(hidden_test_command.strip())
+                if toks and toks[0].lower() in ALLOWED_TEST_RUNNERS:
+                    parsed_custom_cmd = toks
+            except ValueError:
+                parsed_custom_cmd = []
 
         if hidden_test_code.strip():
             test_path = suite_dir / clean_test_name
             test_path.write_text(hidden_test_code.strip() + "\n", encoding="utf-8")
+            if parsed_custom_cmd:
+                cmd_list = parsed_custom_cmd
+            elif clean_test_name.endswith(".py"):
+                cmd_list = ["python", "-m", "pytest", "-q", f"hidden_verification_suite/{clean_test_name}"]
+            elif clean_test_name.endswith((".js", ".mjs", ".cjs")):
+                cmd_list = ["node", "--test", f"hidden_verification_suite/{clean_test_name}"]
+            elif clean_test_name.endswith(".ts"):
+                cmd_list = ["npx", "tsx", "--test", f"hidden_verification_suite/{clean_test_name}"]
+            elif clean_test_name.endswith("_test.go"):
+                cmd_list = ["go", "test", "./..."]
+            else:
+                cmd_list = ["python", "-m", "pytest", "-q"]
             hidden_cmd_obj = HiddenTestCommand(
                 test_id="hidden_agent_verification",
                 description="Verify candidate fix resolves injected behavioral defect(s)",
-                command=["pytest", "-q", clean_test_name],
-                timeout_seconds=30,
+                command=cmd_list,
+                timeout_seconds=45,
                 weight=1.0,
                 must_pass=True,
             )
         else:
             hidden_cmd_obj = HiddenTestCommand(
-                test_id="hidden_workspace_pytest",
+                test_id="hidden_workspace_verification",
                 description="Run workspace verification test suite cleanly",
-                command=["pytest", "-q"],
-                timeout_seconds=30,
+                command=parsed_custom_cmd or ["python", "-m", "pytest", "-q"],
+                timeout_seconds=45,
                 weight=1.0,
                 must_pass=True,
             )
@@ -635,14 +919,87 @@ class StagedWorkspaceToolbox:
             ac_lines = "\n".join(f"- {a}" for a in clean_ac)
             clean_problem_md = (
                 f"## {ticket.title}\n\n"
-                f"### Background & Reported Behavior\n{symptom_lines}\n\n"
-                f"### What You Need to Deliver\n{ac_lines}\n"
+                f"### Context & System Overview\n"
+                f"You are investigating a reported production issue in **{self.assessment.title}**. "
+                "The application compiles and baseline checks pass, but end-to-end behavior diverges "
+                "from business requirements under real operating conditions.\n\n"
+                f"### Reported Incident & Business Impact\n{symptom_lines}\n\n"
+                f"### Expected Outcomes & Acceptance Criteria\n{ac_lines}\n\n"
+                "### Constraints\n"
+                "- Preserve existing public interfaces and baseline test compatibility.\n"
+                "- Handle edge cases cleanly and add targeted regression tests."
             )
+
+        if self.guardrails.enforce_natural_language_brief:
+            spoiler_warnings, sanitized_md = check_problem_brief_spoilers(
+                clean_problem_md,
+                safe_affected,
+            )
+            if spoiler_warnings:
+                clean_problem_md = sanitized_md
+                self._record_step(
+                    action="GUARDRAIL",
+                    tool_name="save_assessment_scenario",
+                    summary=(
+                        f"Sanitized {len(spoiler_warnings)} code spoiler"
+                        f"{'s' if len(spoiler_warnings) != 1 else ''} from candidate problem brief"
+                    ),
+                    status="info",
+                    detail="\n".join(f"- {w}" for w in spoiler_warnings),
+                )
+        else:
+            self._record_step(
+                action="GUARDRAIL",
+                tool_name="save_assessment_scenario",
+                summary="Natural-language brief spoiler guardrail relaxed; saved brief verbatim",
+                status="info",
+            )
+
         self.updated_problem_statement_md = clean_problem_md
+
+        # Parse optional file_summaries defensively if an LLM passed JSON string
+        parsed_file_summaries: dict[str, str] | None = None
+        if isinstance(file_summaries, dict):
+            parsed_file_summaries = {
+                str(k): str(v) for k, v in file_summaries.items() if str(k).strip()
+            }
+        elif isinstance(file_summaries, str) and file_summaries.strip():
+            try:
+                raw_fs = json.loads(file_summaries)
+                if isinstance(raw_fs, dict):
+                    parsed_file_summaries = {
+                        str(k): str(v) for k, v in raw_fs.items() if str(k).strip()
+                    }
+            except ValueError:
+                parsed_file_summaries = None
+
+        all_changed_files = list(dict.fromkeys([*_diff_files, *self.files_changed]))
+        dossier = build_assessment_dossier_from_scenario(
+            assessment=self.assessment,
+            ground_truth_dir=self.ground_truth_dir,
+            ticket=ticket,
+            ground_truth=ground_truth,
+            candidate_problem_statement_md=clean_problem_md,
+            diff_text=_diff_text,
+            files_changed=all_changed_files,
+            executive_overview=executive_overview,
+            what_was_built_or_injected=what_was_built_or_injected,
+            how_candidate_is_evaluated=how_candidate_is_evaluated,
+            proficiency_rubric_json=proficiency_rubric_json,
+            reference_solution_walkthrough=reference_solution_walkthrough,
+            hidden_tests_explained=hidden_tests_explained,
+            file_summaries=parsed_file_summaries,
+            inline_hidden_test_code=hidden_test_code,
+        )
+        self.latest_dossier = save_assessment_dossier(self.ground_truth_dir, dossier)
+
         self._record_step(
             action="SCENARIO_SAVED",
             tool_name="save_assessment_scenario",
-            summary=f"Saved Candidate Problem Brief, Answer Key & Hidden Suite ({len(safe_affected)} file(s))",
+            summary=(
+                "Saved Candidate Problem Brief, Assessment Dossier, Answer Key & Hidden Suite "
+                f"({len(safe_affected)} file(s))"
+            ),
             detail=f"Ticket: {ticket.title}\nRoot cause: {ground_truth.root_cause_summary}",
         )
         return {
@@ -651,4 +1008,5 @@ class StagedWorkspaceToolbox:
             "affected_files": safe_affected,
             "hidden_test_commands": [" ".join(hidden_cmd_obj.command)],
             "problem_statement_saved": True,
+            "dossier_saved": True,
         }

@@ -300,8 +300,18 @@ def test_sandbox_gemini_policy_budget_and_custom_agent_telemetry(tmp_path: Path)
         assert info_body["remaining_prompts"] == 1
         assert "GEMINI_API_KEY" not in json.dumps(info_body)
 
+        sandbox_token = info_body["api_key"]
+
+        # Calling /sandbox/gemini WITHOUT X-API-Key header MUST fail closed with 401
+        missing_key = client.post(
+            f"/api/v1/sessions/{budget_sid}/sandbox/gemini",
+            json={"prompt": "Unauthenticated call missing X-API-Key"},
+        )
+        assert missing_key.status_code == 401
+
         ok_call = client.post(
             f"/api/v1/sessions/{budget_sid}/sandbox/gemini",
+            headers={"X-API-Key": sandbox_token},
             json={
                 "messages": [{"role": "user", "content": "Hypothesis: dedup_window_sec is divided by 60"}],
                 "system_instruction": "Analyze alert correlation logic concisely.",
@@ -317,6 +327,7 @@ def test_sandbox_gemini_policy_budget_and_custom_agent_telemetry(tmp_path: Path)
         # 2nd call MUST hit 429 Too Many Requests
         over_budget = client.post(
             f"/api/v1/sessions/{budget_sid}/sandbox/gemini",
+            headers={"X-API-Key": sandbox_token},
             json={"prompt": "Second call exceeding budget"},
         )
         assert over_budget.status_code == 429
@@ -392,9 +403,11 @@ def test_organizer_report_diff_review_governance_audit_and_json_export(tmp_path:
             ).status_code
             == 200
         )
+        sandbox_info = client.get(f"/api/v1/sessions/{session_id}/sandbox/info").json()
         assert (
             client.post(
                 f"/api/v1/sessions/{session_id}/sandbox/gemini",
+                headers={"X-API-Key": sandbox_info["api_key"]},
                 json={"prompt": "Verify EWMA drift immunity because anomaly returns early"},
             ).status_code
             == 200
@@ -490,17 +503,28 @@ def test_organizer_patch_policy_and_sandbox_api_key_isolation(tmp_path: Path) ->
         updated = patch_res.json()["assessment"]
         assert updated["candidate_chat_instructions"] == "Strict Socratic guidance only; no direct code patches."
         assert updated["candidate_chat_skills"] == ["socratic-hints", "architecture-review"]
-        assert updated["candidate_api_key"] == org_candidate_key
+        # Raw organizer API key MUST be masked in API responses (never returned in plaintext)
+        assert updated["candidate_api_key"] != org_candidate_key
+        assert "••••" in (updated["candidate_api_key"] or "")
+        assert org_candidate_key not in json.dumps(updated)
         assert updated["ai_prompt_budget"] == 12
 
-        # Verify persistence via GET /organizer/assessments
+        # Verify persistence via GET /organizer/assessments (still masked) and echoing masked key preserves real key
         listed = client.get("/api/v1/organizer/assessments")
         assert listed.status_code == 200
         persisted = next(a for a in listed.json()["assessments"] if a["assessment_id"] == assessment_id)
         assert persisted["candidate_chat_instructions"] == "Strict Socratic guidance only; no direct code patches."
         assert persisted["candidate_chat_skills"] == ["socratic-hints", "architecture-review"]
-        assert persisted["candidate_api_key"] == org_candidate_key
+        assert persisted["candidate_api_key"] == updated["candidate_api_key"]
+        assert org_candidate_key not in json.dumps(persisted)
         assert persisted["ai_prompt_budget"] == 12
+
+        preserve_res = client.patch(
+            f"/api/v1/organizer/assessments/{assessment_id}",
+            json={"candidate_api_key": persisted["candidate_api_key"], "ai_prompt_budget": 12},
+        )
+        assert preserve_res.status_code == 200
+        assert preserve_res.json()["assessment"]["candidate_api_key"] == updated["candidate_api_key"]
 
         # Unknown assessment_id returns 404
         assert (
@@ -511,27 +535,38 @@ def test_organizer_patch_policy_and_sandbox_api_key_isolation(tmp_path: Path) ->
             == 404
         )
 
-        # 3. Candidate joining gets organizer-provided key in /sandbox/info; Plane A key NEVER leaks
+        # 3. Candidate joining receives ONLY a scoped bf_cand_ proxy token; neither Plane A key NOR raw organizer key leaks
         join_org_key = client.post(
             f"/api/v1/organizer/assessments/{invite_code}/join",
             json={"candidate_name": "Ada Lovelace", "candidate_email": "ada@secops.dev"},
         )
         assert join_org_key.status_code == 201
+        assert org_candidate_key not in json.dumps(join_org_key.json())
+        assert plane_a_secret not in json.dumps(join_org_key.json())
         sid_org_key = join_org_key.json()["session"]["session_id"]
 
         info_org = client.get(f"/api/v1/sessions/{sid_org_key}/sandbox/info")
         assert info_org.status_code == 200
         info_org_body = info_org.json()
         assert info_org_body["enabled"] is True
-        assert info_org_body["api_key"] == org_candidate_key
-        assert info_org_body["key_source"] == "organizer_key"
+        assert isinstance(info_org_body["api_key"], str)
+        assert info_org_body["api_key"].startswith("bf_cand_")
+        assert info_org_body["key_source"] == "organizer_key_proxied"
         assert plane_a_secret not in json.dumps(info_org_body)
+        assert org_candidate_key not in json.dumps(info_org_body)
 
-        # Mismatched X-API-Key header on /sandbox/gemini MUST be rejected with 401
+        # Missing OR mismatched X-API-Key header (even the raw organizer key!) MUST be rejected with 401
+        assert (
+            client.post(
+                f"/api/v1/sessions/{sid_org_key}/sandbox/gemini",
+                json={"prompt": "Unauthorized call without header"},
+            ).status_code
+            == 401
+        )
         bad_key_res = client.post(
             f"/api/v1/sessions/{sid_org_key}/sandbox/gemini",
-            headers={"X-API-Key": "AIza-WRONG-KEY"},
-            json={"prompt": "Unauthorized call with wrong key"},
+            headers={"X-API-Key": org_candidate_key},
+            json={"prompt": "Attempt using raw organizer key instead of scoped proxy token"},
         )
         assert bad_key_res.status_code == 401
 

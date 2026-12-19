@@ -6,7 +6,6 @@ import asyncio
 import inspect
 import json
 import os
-import secrets
 import shutil
 from datetime import timedelta
 from pathlib import Path
@@ -18,6 +17,7 @@ from app.adk import (
     ExecutionObserverAgent,
     get_ai_runtime_status,
 )
+from app.adk.scoring_profiles import build_scoring_guidelines
 from app.api.deps import get_app_settings, get_repo, get_session_or_404
 from app.api.organizer_workspace import (
     staged_assessment_dir,
@@ -39,6 +39,12 @@ from app.ingestion import (
     validate_local_directory,
     validate_template_ref,
 )
+from app.languages import list_supported_languages_with_status
+from app.multimodal import (
+    build_voice_viva_questions,
+    summarize_screen_observations,
+    summarize_voice_viva,
+)
 from app.schemas.agent_config import PlatformAgentUpdateRequest
 from app.schemas.assessment import (
     AssessmentConfig,
@@ -50,7 +56,15 @@ from app.schemas.assessment import (
 )
 from app.schemas.common import utc_now
 from app.schemas.incident import GroundTruthIncident
-from app.schemas.session import SessionConfig
+from app.schemas.session import (
+    SessionConfig,
+    dump_session_for_candidate,
+    dump_session_for_organizer,
+    generate_sandbox_proxy_token,
+    is_masked_api_key,
+    is_scoped_sandbox_token,
+    mask_api_key,
+)
 from app.telemetry import capture_repo_diff
 
 router = APIRouter(prefix="/api/v1/organizer", tags=["organizer"])
@@ -60,6 +74,30 @@ router = APIRouter(prefix="/api/v1/organizer", tags=["organizer"])
 async def organizer_ai_status(request: Request) -> dict[str, object]:
     """Secret-safe live AI readiness check for Organizer Gemini Chat & ADK Jury."""
     return get_ai_runtime_status(get_app_settings(request))
+
+
+@router.get("/languages")
+async def organizer_supported_languages() -> dict[str, object]:
+    """Return all supported evaluation languages and live runtime availability."""
+    languages = list_supported_languages_with_status()
+    return {
+        "total": len(languages),
+        "available_count": sum(1 for lang in languages if lang["runtime_available"]),
+        "languages": languages,
+    }
+
+
+@router.get("/scoring-guidelines")
+async def organizer_scoring_guidelines() -> dict[str, object]:
+    """Return level-calibrated scoring presets, role modifiers, anti-inflation rules, and Voice Viva handbook."""
+    return build_scoring_guidelines().model_dump(mode="json")
+
+
+def _dump_assessment_masked(assessment: AssessmentConfig) -> dict[str, object]:
+    """Serialize AssessmentConfig for Organizer API responses without leaking raw API keys."""
+    data = assessment.model_dump(mode="json")
+    data["candidate_api_key"] = mask_api_key(assessment.candidate_api_key)
+    return data
 
 
 @router.post("/assessments", status_code=201)
@@ -83,7 +121,7 @@ async def create_assessment(
 
     assessment = AssessmentConfig(**payload.model_dump())
     await get_repo(request).save_assessment(assessment)
-    return {"assessment": assessment.model_dump(mode="json")}
+    return {"assessment": _dump_assessment_masked(assessment)}
 
 
 @router.get("/assessments")
@@ -107,7 +145,7 @@ async def list_assessments(request: Request, limit: int = 50) -> dict[str, objec
                     passed_count += 1
         items.append(
             {
-                **a.model_dump(mode="json"),
+                **_dump_assessment_masked(a),
                 "candidate_count": len(linked),
                 "completed_count": len(completed),
                 "passed_count": passed_count,
@@ -175,14 +213,34 @@ async def update_assessment_policy(
         assessment.sandbox_gemini_api_enabled = payload.sandbox_gemini_api_enabled
     if "candidate_api_key" in fields_set:
         cleaned_key = (payload.candidate_api_key or "").strip()
-        assessment.candidate_api_key = cleaned_key or None
+        if not is_masked_api_key(cleaned_key):
+            assessment.candidate_api_key = cleaned_key or None
     if "ai_prompt_budget" in fields_set:
         assessment.ai_prompt_budget = payload.ai_prompt_budget
     if "ai_harness_enabled" in fields_set and payload.ai_harness_enabled is not None:
         assessment.ai_harness_enabled = payload.ai_harness_enabled
+    if "screen_observer_enabled" in fields_set and payload.screen_observer_enabled is not None:
+        assessment.screen_observer_enabled = payload.screen_observer_enabled
+    if (
+        "screen_capture_interval_seconds" in fields_set
+        and payload.screen_capture_interval_seconds is not None
+    ):
+        assessment.screen_capture_interval_seconds = payload.screen_capture_interval_seconds
+    if "voice_viva_enabled" in fields_set and payload.voice_viva_enabled is not None:
+        assessment.voice_viva_enabled = payload.voice_viva_enabled
+    if "voice_viva_questions" in fields_set and payload.voice_viva_questions is not None:
+        assessment.voice_viva_questions = [
+            q.strip() for q in payload.voice_viva_questions if q and q.strip()
+        ]
+    if "voice_viva_depth" in fields_set and payload.voice_viva_depth is not None:
+        assessment.voice_viva_depth = payload.voice_viva_depth
+    if "voice_viva_max_followups" in fields_set and payload.voice_viva_max_followups is not None:
+        assessment.voice_viva_max_followups = payload.voice_viva_max_followups
+    if "scoring_rubric" in fields_set:
+        assessment.scoring_rubric = payload.scoring_rubric
 
     await repo.save_assessment(assessment)
-    return {"assessment": assessment.model_dump(mode="json")}
+    return {"assessment": _dump_assessment_masked(assessment)}
 
 
 @router.post("/assessments/{assessment_id}/stop")
@@ -205,7 +263,7 @@ async def stop_assessment(assessment_id: str, request: Request) -> dict[str, obj
             stopped_count += 1
 
     return {
-        "assessment": assessment.model_dump(mode="json"),
+        "assessment": _dump_assessment_masked(assessment),
         "stopped_sessions": stopped_count,
     }
 
@@ -238,7 +296,7 @@ async def restart_assessment(
                 restarted_count += 1
 
     return {
-        "assessment": assessment.model_dump(mode="json"),
+        "assessment": _dump_assessment_masked(assessment),
         "restarted_sessions": restarted_count,
     }
 
@@ -346,12 +404,10 @@ async def join_assessment(
 
     now = utc_now()
     org_key = (assessment.candidate_api_key or "").strip()
-    if org_key:
-        resolved_candidate_key: str | None = org_key
-    elif assessment.sandbox_gemini_api_enabled:
-        resolved_candidate_key = f"bf_cand_{secrets.token_hex(12)}"
-    else:
-        resolved_candidate_key = None
+    upstream_key = org_key if (org_key and not is_scoped_sandbox_token(org_key)) else None
+    sandbox_token = (
+        generate_sandbox_proxy_token() if assessment.sandbox_gemini_api_enabled else None
+    )
 
     session = SessionConfig(
         role_track=assessment.role_track,
@@ -369,8 +425,20 @@ async def join_assessment(
         candidate_chat_skill_md=assessment.candidate_chat_skill_md,
         candidate_chat_skills=list(assessment.candidate_chat_skills),
         candidate_gemini_model=assessment.candidate_gemini_model,
-        candidate_api_key=resolved_candidate_key,
+        candidate_api_key=upstream_key,
+        candidate_sandbox_token=sandbox_token,
         allow_direct_coding_agent=assessment.allow_direct_coding_agent,
+        screen_observer_enabled=assessment.screen_observer_enabled,
+        screen_capture_interval_seconds=assessment.screen_capture_interval_seconds,
+        voice_viva_enabled=assessment.voice_viva_enabled,
+        voice_viva_questions=list(assessment.voice_viva_questions),
+        voice_viva_depth=assessment.voice_viva_depth,
+        voice_viva_max_followups=assessment.voice_viva_max_followups,
+        scoring_rubric=(
+            assessment.scoring_rubric.model_copy(deep=True)
+            if assessment.scoring_rubric is not None
+            else None
+        ),
         candidate_id=payload.candidate_email.lower(),
         candidate_name=payload.candidate_name.strip(),
         candidate_email=payload.candidate_email.strip().lower(),
@@ -458,10 +526,12 @@ async def join_assessment(
     await repo.save_session(session)
     await repo.save_ground_truth(ground_truth)
 
+    candidate_assessment_view = assessment.model_dump(mode="json")
+    candidate_assessment_view["candidate_api_key"] = None
     return {
-        "session": session.model_dump(mode="json"),
+        "session": dump_session_for_candidate(session),
         "incident_ticket": ground_truth.incident_ticket.model_dump(mode="json"),
-        "assessment": assessment.model_dump(mode="json"),
+        "assessment": candidate_assessment_view,
     }
 
 
@@ -552,8 +622,20 @@ async def _build_organizer_report(session_id: str, request: Request) -> dict[str
         "ai_token_budget": session.ai_token_budget,
     }
 
+    screen_summary = summarize_screen_observations(settings, session_id)
+    voice_questions = build_voice_viva_questions(
+        session,
+        custom_questions=session.voice_viva_questions,
+    )
+    voice_summary = summarize_voice_viva(
+        settings,
+        session_id,
+        total_questions=len(voice_questions),
+        session=session,
+    )
+
     return {
-        "session": session.model_dump(mode="json"),
+        "session": dump_session_for_organizer(session),
         "verdict": verdict.model_dump(mode="json") if verdict else None,
         "code_diff_review": code_diff_review,
         "governance_audit": governance_audit,
@@ -561,6 +643,8 @@ async def _build_organizer_report(session_id: str, request: Request) -> dict[str
         "ground_truth": gt.model_dump(mode="json") if gt else None,
         "execution_metrics": exec_obs.model_dump(mode="json"),
         "ai_collab_metrics": ai_obs.model_dump(mode="json"),
+        "screen_observations": screen_summary.model_dump(mode="json"),
+        "voice_viva": voice_summary.model_dump(mode="json"),
         "final_diff": diff_data,
         "timeline": [e.model_dump(mode="json") for e in events],
     }
@@ -568,7 +652,7 @@ async def _build_organizer_report(session_id: str, request: Request) -> dict[str
 
 @router.get("/agents")
 async def list_platform_agents(request: Request) -> dict[str, object]:
-    """Return all 8 Organizer-configurable platform agents (defaults merged with saved overrides)."""
+    """Return all 10 Organizer-configurable platform agents (defaults merged with saved overrides)."""
     agents = await get_repo(request).list_agent_configs()
     return {"agents": [a.model_dump(mode="json") for a in agents]}
 
@@ -610,7 +694,7 @@ async def update_platform_agent(
 
 @router.post("/agents/reset")
 async def reset_platform_agents(request: Request) -> dict[str, object]:
-    """Reset all 8 platform agents to their canonical default configurations."""
+    """Reset all 10 platform agents to their canonical default configurations."""
     defaults = await get_repo(request).reset_agent_configs()
     return {"agents": [a.model_dump(mode="json") for a in defaults]}
 
@@ -623,7 +707,7 @@ async def stop_session(session_id: str, request: Request) -> dict[str, object]:
     session.status = "EXPIRED"
     session.expires_at = utc_now()
     await repo.save_session(session)
-    return {"session": session.model_dump(mode="json")}
+    return {"session": dump_session_for_organizer(session)}
 
 
 @router.post("/sessions/{session_id}/restart")
@@ -639,7 +723,7 @@ async def restart_session(
     session.time_limit_minutes = payload.time_limit_minutes
     session.expires_at = utc_now() + timedelta(minutes=payload.time_limit_minutes)
     await repo.save_session(session)
-    return {"session": session.model_dump(mode="json")}
+    return {"session": dump_session_for_organizer(session)}
 
 
 @router.delete("/sessions/{session_id}")

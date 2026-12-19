@@ -113,16 +113,17 @@ async def run_adk_structured_agent(
     from google.genai import types  # type: ignore[import-untyped]
 
     resolved_model = (model or "").strip() or settings.adk_default_model
-    try:
+
+    async def _invoke(target_model: str) -> TModel | None:
         agent = LlmAgent(
             name=agent_name,
-            model=resolved_model,
+            model=target_model,
             instruction=instruction,
             output_schema=output_schema,
         )
-        runner = InMemoryRunner(agent=agent, app_name="bugforge_plane_a")
+        runner = InMemoryRunner(agent=agent, app_name="codeflight_plane_a")
         session = await runner.session_service.create_session(
-            app_name="bugforge_plane_a", user_id="plane_a_evaluator"
+            app_name="codeflight_plane_a", user_id="plane_a_evaluator"
         )
         user_msg = types.Content(role="user", parts=[types.Part(text=prompt)])
 
@@ -139,7 +140,25 @@ async def run_adk_structured_agent(
             logger.warning("ADK agent %s returned empty response", agent_name)
             return None
         return output_schema.model_validate_json(final_text)
+
+    try:
+        return await _invoke(resolved_model)
     except Exception as exc:  # noqa: BLE001
+        if "NOT_FOUND" in str(exc) and resolved_model != "gemini-3.5-flash":
+            try:
+                logger.info(
+                    "ADK agent %s retrying deprecated/unavailable model=%s with gemini-3.5-flash",
+                    agent_name,
+                    resolved_model,
+                )
+                return await _invoke("gemini-3.5-flash")
+            except Exception as retry_exc:  # noqa: BLE001
+                logger.warning(
+                    "ADK agent %s retry failed (fallback=gemini-3.5-flash); using deterministic fallback: %s",
+                    agent_name,
+                    retry_exc,
+                )
+                return None
         logger.warning(
             "ADK agent %s live invocation failed (model=%s); using deterministic fallback: %s",
             agent_name,

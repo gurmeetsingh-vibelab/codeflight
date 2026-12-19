@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import suppress
+
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
 
 from app.api.deps import (
     get_ai_harness,
@@ -12,18 +16,31 @@ from app.api.deps import (
     get_session_or_404,
 )
 from app.harness import execute_agent_flow
+from app.memory import get_candidate_safe_turns
 from app.middleware import ensure_session_not_expired, resolve_jailed_path
 from app.schemas.harness import AgentFlowRequest, ApplyDiffRequest, HarnessPromptRequest
 
 router = APIRouter(prefix="/api/v1/sessions/{session_id}/harness", tags=["harness"])
 
 
-@router.post("/prompt")
+@router.get("/history")
+async def get_harness_history(
+    session_id: str,
+    request: Request,
+) -> dict[str, object]:
+    """Return candidate-safe persisted multi-turn AI Studio chat history from Plane A."""
+    await get_session_or_404(session_id, request)
+    settings = get_app_settings(request)
+    turns = await asyncio.to_thread(get_candidate_safe_turns, settings, session_id)
+    return {"turns": turns}
+
+
+@router.post("/prompt", response_model=None)
 async def prompt_ai_harness(
     session_id: str,
     payload: HarnessPromptRequest,
     request: Request,
-) -> dict[str, object]:
+) -> dict[str, object] | JSONResponse:
     session = await get_session_or_404(session_id, request)
     ensure_session_not_expired(session)
     if not session.ai_harness_enabled:
@@ -63,17 +80,41 @@ async def prompt_ai_harness(
         else None
     )
 
-    response, tool_calls = await get_ai_harness(request).ask(
-        session_id=session_id,
-        workspace_repo=workspace_repo,
-        request=payload,
-        remaining_prompts=rem_prompts,
-        remaining_tokens=rem_tokens,
-        candidate_chat_instructions=session.candidate_chat_instructions,
-        candidate_chat_skills=session.candidate_chat_skills,
-        candidate_chat_skill_md=session.candidate_chat_skill_md,
-        candidate_gemini_model=session.candidate_gemini_model,
+    ask_task = asyncio.create_task(
+        get_ai_harness(request).ask(
+            session_id=session_id,
+            workspace_repo=workspace_repo,
+            request=payload,
+            remaining_prompts=rem_prompts,
+            remaining_tokens=rem_tokens,
+            candidate_chat_instructions=session.candidate_chat_instructions,
+            candidate_chat_skills=session.candidate_chat_skills,
+            candidate_chat_skill_md=session.candidate_chat_skill_md,
+            candidate_gemini_model=session.candidate_gemini_model,
+        )
     )
+
+    async def _watch_client_disconnect() -> None:
+        while not ask_task.done():
+            if await request.is_disconnected():
+                ask_task.cancel()
+                return
+            await asyncio.sleep(0.15)
+
+    disconnect_watcher = asyncio.create_task(_watch_client_disconnect())
+    try:
+        response, tool_calls = await ask_task
+    except asyncio.CancelledError:
+        ask_task.cancel()
+        ask_task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+        return JSONResponse(status_code=499, content={"cancelled": True})
+    finally:
+        disconnect_watcher.cancel()
+        with suppress(asyncio.CancelledError):
+            await disconnect_watcher
+
+    if await request.is_disconnected():
+        return JSONResponse(status_code=499, content={"cancelled": True})
 
     prior_hypotheses = any(e.event_type == "HYPOTHESIS_SUBMITTED" for e in events)
     await get_collector(request).record(

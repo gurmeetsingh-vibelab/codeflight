@@ -18,7 +18,9 @@ from app.api import (
     evaluation,
     harness,
     health,
+    multimodal,
     organizer,
+    organizer_terminal,
     organizer_workspace,
     sandbox_ai,
     sessions,
@@ -86,6 +88,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(organizer.router)
     app.include_router(organizer_workspace.router)
+    app.include_router(organizer_terminal.router)
+    app.include_router(multimodal.router)
     app.include_router(sessions.router)
     app.include_router(workspace.router)
     app.include_router(harness.router)

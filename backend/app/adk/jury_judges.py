@@ -7,9 +7,12 @@ from dataclasses import dataclass
 from app.adk.adk_bridge import run_adk_structured_agent
 from app.adk.observer_ai_collab import AiCollaborationObservation
 from app.adk.observer_execution import ExecutionObservation
+from app.adk.scoring_profiles import difficulty_tier
 from app.config import Settings
 from app.schemas.agent_config import PlatformAgentConfig
 from app.schemas.incident import GroundTruthIncident
+from app.schemas.scoring import ScoringRubricConfig
+from app.schemas.session import SessionConfig
 from app.schemas.trajectory import TrajectoryEvent
 from app.schemas.verdict import (
     CodeDiffReview,
@@ -58,6 +61,35 @@ def _format_code_diff_review_prompt(review: CodeDiffReview | None) -> str:
     )
 
 
+def _normalize_rel_path(path: str) -> str:
+    return path.replace("\\", "/").strip().lstrip("./")
+
+
+def _is_test_file(path: str) -> bool:
+    norm = _normalize_rel_path(path).lower()
+    if norm.startswith(("tests/", "test/", "__tests__/")):
+        return True
+    name = norm.rsplit("/", 1)[-1]
+    return name.startswith("test_") or name.endswith(
+        ("_test.py", ".test.ts", ".test.tsx", ".test.js", ".spec.ts", ".spec.tsx", ".spec.js")
+    )
+
+
+def _format_calibration_context(ctx: JudgeContext) -> str:
+    if ctx.session is None:
+        return "Calibration: Industry Senior (default)."
+    rubric_note = ""
+    if ctx.scoring_rubric is not None:
+        rubric_note = (
+            f", context={ctx.scoring_rubric.evaluation_context}, "
+            f"pass_threshold={ctx.scoring_rubric.pass_threshold}"
+        )
+    return (
+        f"Calibration: difficulty={ctx.session.difficulty}, role_track={ctx.session.role_track}, "
+        f"task_type={ctx.session.task_type}{rubric_note}."
+    )
+
+
 @dataclass(frozen=True)
 class JudgeContext:
     """Read-only evidence bundle shared across all 3 parallel judges."""
@@ -70,6 +102,8 @@ class JudgeContext:
     diff_snapshot: DiffSnapshot
     hidden_results: list[HiddenTestResult]
     code_diff_review: CodeDiffReview | None = None
+    session: SessionConfig | None = None
+    scoring_rubric: ScoringRubricConfig | None = None
 
 
 class RootCauseJudge:
@@ -125,6 +159,7 @@ class RootCauseJudge:
             agent_name=self.judge_id,
             instruction=instruction,
             prompt=(
+                f"{_format_calibration_context(ctx)}\n"
                 f"Root cause: {ctx.ground_truth.root_cause_summary}\n"
                 f"Execution summary: {ctx.execution_obs.model_dump_json()}\n"
                 f"{_format_code_diff_review_prompt(ctx.code_diff_review)}\n"
@@ -137,17 +172,64 @@ class RootCauseJudge:
         if live is not None:
             return live.model_copy(update={"weight": self.weight})
 
-        affected = {f for d in ctx.ground_truth.defects for f in d.affected_files}
-        read_before = set(ctx.execution_obs.files_read_before_first_edit)
-        inspected_affected = bool(affected & read_before)
+        affected = {
+            _normalize_rel_path(f)
+            for d in ctx.ground_truth.defects
+            for f in d.affected_files
+            if f and f.strip()
+        }
+        read_before = {
+            _normalize_rel_path(f)
+            for f in ctx.execution_obs.files_read_before_first_edit
+            if f and f.strip()
+        }
+        inspected_affected = bool(affected & read_before) or (not affected and bool(read_before))
+        has_edits = ctx.execution_obs.total_file_edits > 0 or bool(ctx.diff_snapshot.files_changed)
+        tier = difficulty_tier(ctx.session.difficulty if ctx.session is not None else "senior")
 
-        read_score = 100.0 if inspected_affected else (60.0 if read_before else 20.0)
-        repro_score = 100.0 if ctx.execution_obs.ran_tests_before_first_edit else 45.0
-        hyp_score = 100.0 if ctx.execution_obs.submitted_hypothesis else 55.0
-        verify_score = 100.0 if ctx.execution_obs.ran_tests_after_last_edit else 35.0
-        score = round(
-            0.35 * read_score + 0.25 * repro_score + 0.20 * hyp_score + 0.20 * verify_score, 1
-        )
+        # Anti-inflation diagnostic scoring: zero activity earns 0.0 (no free baseline points)
+        if inspected_affected:
+            read_score = 100.0
+        elif read_before:
+            read_score = 45.0
+        elif ctx.execution_obs.total_file_reads > 0:
+            read_score = 25.0
+        else:
+            read_score = 0.0
+
+        if ctx.execution_obs.ran_tests_before_first_edit:
+            repro_score = 100.0
+        elif ctx.execution_obs.total_test_runs > 0:
+            repro_score = 50.0
+        else:
+            repro_score = 0.0
+
+        if ctx.execution_obs.submitted_hypothesis:
+            hyp_score = 100.0
+        elif tier == "early_undergrad" and inspected_affected and ctx.execution_obs.ran_tests_after_last_edit:
+            hyp_score = 55.0
+        elif tier == "upper_undergrad" and inspected_affected and ctx.execution_obs.ran_tests_after_last_edit:
+            hyp_score = 35.0
+        elif tier == "early_undergrad" and ctx.execution_obs.total_file_reads > 0 and has_edits:
+            hyp_score = 25.0
+        else:
+            hyp_score = 0.0
+
+        if ctx.execution_obs.ran_tests_after_last_edit:
+            verify_score = 100.0
+        elif ctx.execution_obs.total_test_runs > 0 and has_edits:
+            verify_score = 35.0
+        else:
+            verify_score = 0.0
+
+        if tier == "early_undergrad":
+            score = round(
+                0.40 * read_score + 0.25 * repro_score + 0.15 * hyp_score + 0.20 * verify_score, 1
+            )
+        else:
+            score = round(
+                0.35 * read_score + 0.25 * repro_score + 0.20 * hyp_score + 0.20 * verify_score, 1
+            )
 
         passed, failed = [], []
         (passed if inspected_affected else failed).append("Inspected affected files prior to editing")
@@ -280,6 +362,7 @@ class AiCollabJudge:
             agent_name=self.judge_id,
             instruction=instruction,
             prompt=(
+                f"{_format_calibration_context(ctx)}\n"
                 f"AI Observer audit: {ctx.ai_obs.model_dump_json()}\n"
                 f"{_format_code_diff_review_prompt(ctx.code_diff_review)}"
             ),
@@ -291,23 +374,93 @@ class AiCollabJudge:
             return live.model_copy(update={"weight": self.weight})
 
         obs = ctx.ai_obs
+        tier = difficulty_tier(ctx.session.difficulty if ctx.session is not None else "senior")
         if obs.profile == "SOLO_ENGINEER":
-            score = 85.0
-            sub = {"independent_execution": 85.0, "oversight": 85.0}
-            passed = ["Completed investigation independently without unverified AI delegation"]
-            failed: list[str] = []
+            # Anti-inflation: solo engineers earn credit strictly from demonstrated independent activity
+            affected = {
+                _normalize_rel_path(f)
+                for d in ctx.ground_truth.defects
+                for f in d.affected_files
+                if f and f.strip()
+            }
+            read_before = {
+                _normalize_rel_path(f)
+                for f in ctx.execution_obs.files_read_before_first_edit
+                if f and f.strip()
+            }
+            inspected_affected = bool(affected & read_before) or (not affected and bool(read_before))
+            has_edits = ctx.execution_obs.total_file_edits > 0 or bool(
+                ctx.diff_snapshot.files_changed
+            )
+            total_tests = len(ctx.hidden_results)
+            passed_tests = sum(1 for r in ctx.hidden_results if r.passed)
+            hidden_pass_rate = (passed_tests / total_tests) if total_tests > 0 else 0.0
+
+            read_pts = (
+                20.0
+                if inspected_affected
+                else (12.0 if ctx.execution_obs.total_file_reads > 0 else 0.0)
+            )
+            edit_pts = 20.0 if has_edits else 0.0
+            test_pts = (
+                20.0
+                if ctx.execution_obs.ran_tests_after_last_edit
+                else (12.0 if ctx.execution_obs.total_test_runs > 0 else 0.0)
+            )
+            hyp_pts = 10.0 if ctx.execution_obs.submitted_hypothesis else 0.0
+            outcome_pts = round(25.0 * hidden_pass_rate, 1) if has_edits else 0.0
+
+            score = round(min(95.0, read_pts + edit_pts + test_pts + hyp_pts + outcome_pts), 1)
+            sub = {
+                "independent_execution": round(
+                    min(100.0, ((read_pts + edit_pts + outcome_pts) / 65.0) * 100.0), 1
+                ),
+                "self_verification": round(min(100.0, ((test_pts + hyp_pts) / 30.0) * 100.0), 1),
+            }
+            if score == 0.0:
+                passed = []
+                failed = [
+                    "Zero independent engineering activity detected (no files read, no code edits, and no tests run)"
+                ]
+            elif score >= 70.0:
+                passed = [
+                    "Demonstrated strong independent debugging, code edits, and verification without unverified AI delegation"
+                ]
+                failed = []
+            else:
+                passed = ["Worked independently without invoking embedded AI prompts"]
+                failed = [
+                    "Incomplete independent engineering evidence (limited file inspection, edits, or test verification)"
+                ]
         else:
             hyp = round(obs.hypothesis_first_ratio * 100.0, 1)
             ctx_spec = round(obs.context_specificity_ratio * 100.0, 1)
-            verif = round(obs.verification_rigor_ratio * 100.0, 1)
-            penalty = min(obs.lazy_prompt_count * 15.0, 30.0)
+            if (
+                obs.total_ai_diffs_applied == 0
+                and ctx.execution_obs.total_test_runs == 0
+                and obs.lazy_prompt_count > 0
+            ):
+                verif = 0.0
+            else:
+                verif = round(obs.verification_rigor_ratio * 100.0, 1)
+
+            if tier == "early_undergrad":
+                per_lazy, lazy_cap = 10.0, 25.0
+            elif tier in {"upper_undergrad", "junior"}:
+                per_lazy, lazy_cap = 13.0, 30.0
+            elif tier == "mid":
+                per_lazy, lazy_cap = 15.0, 35.0
+            else:
+                per_lazy, lazy_cap = 18.0, 40.0
+
+            penalty = min(obs.lazy_prompt_count * per_lazy, lazy_cap)
             score = round(max(0.0, 0.35 * hyp + 0.30 * ctx_spec + 0.35 * verif - penalty), 1)
             sub = {
                 "hypothesis_first": hyp,
                 "context_specificity": ctx_spec,
                 "verification_rigor": verif,
             }
-            passed = [f"Collaboration profile classified as {obs.profile}"]
+            passed = [f"Collaboration profile classified as {obs.profile}"] if score > 0.0 else []
             failed = (
                 [f"Issued {obs.lazy_prompt_count} low-context prompt(s)"]
                 if obs.lazy_prompt_count
@@ -315,6 +468,12 @@ class AiCollabJudge:
             )
 
         ai_events = [e for e in ctx.events if e.event_type in {"AI_PROMPT", "AI_DIFF_APPLIED"}]
+        solo_citation_quote = (
+            "Zero AI prompts and zero independent engineering activity recorded."
+            if score == 0.0
+            else f"Solo engineering path: zero embedded AI prompts; independent activity score={score}/100."
+        )
+        solo_assessment: str = "NEGATIVE" if score == 0.0 else ("POSITIVE" if score >= 70.0 else "NEUTRAL")
         citations = [
             EvidenceCitation(
                 event_id=e.event_id,
@@ -326,8 +485,8 @@ class AiCollabJudge:
         ] or [
             EvidenceCitation(
                 event_id="HIDDEN_SUITE",
-                quote_or_artifact="Solo engineering path: zero embedded AI harness prompts.",
-                assessment="NEUTRAL",
+                quote_or_artifact=solo_citation_quote,
+                assessment=solo_assessment,  # type: ignore[arg-type]
             )
         ]
 
@@ -408,6 +567,7 @@ class PatchQualityJudge:
             agent_name=self.judge_id,
             instruction=instruction,
             prompt=(
+                f"{_format_calibration_context(ctx)}\n"
                 f"Hidden test results: {[r.model_dump() for r in ctx.hidden_results]}\n"
                 f"Changed files: {ctx.diff_snapshot.files_changed}\n"
                 f"Lines +{ctx.diff_snapshot.lines_added}/-{ctx.diff_snapshot.lines_removed}\n"
@@ -423,12 +583,79 @@ class PatchQualityJudge:
         total_tests = len(ctx.hidden_results)
         passed_tests = sum(1 for r in ctx.hidden_results if r.passed)
         hidden_pass_score = round((passed_tests / total_tests) * 100.0, 1) if total_tests else 0.0
+        all_hidden_passed = total_tests > 0 and passed_tests == total_tests
 
-        affected = {f for d in ctx.ground_truth.defects for f in d.affected_files}
-        changed = set(ctx.diff_snapshot.files_changed)
-        targeted_score = 100.0 if (changed and changed.issubset(affected | set(changed))) else 50.0
+        affected = {
+            _normalize_rel_path(f)
+            for d in ctx.ground_truth.defects
+            for f in d.affected_files
+            if f and f.strip()
+        }
+        changed = {
+            _normalize_rel_path(f) for f in ctx.diff_snapshot.files_changed if f and f.strip()
+        }
         churn = ctx.diff_snapshot.lines_added + ctx.diff_snapshot.lines_removed
-        minimalism_score = 100.0 if 0 < churn <= 80 else (70.0 if churn <= 200 else 40.0)
+        task_type = ctx.session.task_type if ctx.session is not None else "BUG_FIX"
+
+        # True target precision & zero-change anti-inflation
+        if not changed:
+            if all_hidden_passed:
+                targeted_score = 50.0
+                minimalism_score = 50.0
+            else:
+                targeted_score = 0.0
+                minimalism_score = 0.0
+        else:
+            if affected:
+                matched = changed & affected
+                extra_files = changed - affected
+                unrelated_non_test = {f for f in extra_files if not _is_test_file(f)}
+                benign_test_files = extra_files - unrelated_non_test
+                if not matched:
+                    targeted_score = 0.0 if unrelated_non_test else 15.0
+                else:
+                    coverage = len(matched) / len(affected)
+                    collateral_penalty = min(50.0, (len(unrelated_non_test) / len(changed)) * 60.0)
+                    excess_test_penalty = max(0, len(benign_test_files) - 3) * 5.0
+                    targeted_score = round(
+                        max(
+                            0.0,
+                            min(100.0, coverage * 100.0 - collateral_penalty - excess_test_penalty),
+                        ),
+                        1,
+                    )
+            else:
+                targeted_score = 100.0 if churn > 0 else 0.0
+
+            if churn == 0:
+                minimalism_score = 50.0 if all_hidden_passed else 0.0
+            elif task_type in {
+                "NEW_PROJECT",
+                "FEATURE_IMPROVEMENT",
+                "ARCHITECTURE_DESIGN",
+                "ALGORITHMIC_SYSTEMS",
+            }:
+                if churn <= 350:
+                    minimalism_score = 100.0
+                elif churn <= 600:
+                    minimalism_score = 80.0
+                elif churn <= 1000:
+                    minimalism_score = 60.0
+                else:
+                    minimalism_score = 40.0
+            else:
+                if churn <= 80:
+                    minimalism_score = 100.0
+                elif churn <= 200:
+                    minimalism_score = 75.0
+                elif churn <= 400:
+                    minimalism_score = 50.0
+                else:
+                    minimalism_score = 30.0
+
+            # Prevent unrelated 1-line edits (e.g. README.md) from receiving full minimalism credit
+            if targeted_score == 0.0 and hidden_pass_score == 0.0:
+                minimalism_score = min(minimalism_score, 20.0)
 
         sub_scores: dict[str, float] = {
             "hidden_verification_pass_rate": hidden_pass_score,
@@ -436,8 +663,13 @@ class PatchQualityJudge:
             "diff_minimalism": minimalism_score,
         }
         if ctx.code_diff_review is not None:
-            risk_count = len(ctx.code_diff_review.risks)
-            hygiene_score = round(max(30.0, 100.0 - risk_count * 15.0), 1)
+            if not changed and not all_hidden_passed:
+                hygiene_score = 0.0
+            elif affected and not (changed & affected) and hidden_pass_score == 0.0:
+                hygiene_score = 25.0
+            else:
+                risk_count = len(ctx.code_diff_review.risks)
+                hygiene_score = round(max(20.0, 100.0 - risk_count * 15.0), 1)
             sub_scores["code_diff_review_hygiene"] = hygiene_score
             score = round(
                 0.65 * hidden_pass_score
@@ -452,11 +684,20 @@ class PatchQualityJudge:
             )
 
         passed_c, failed_c = [], []
-        if passed_tests == total_tests and total_tests > 0:
+        if all_hidden_passed:
             passed_c.append(f"All {total_tests} Plane A hidden verification check(s) passed")
         else:
             failed_c.append(f"Hidden verification failed ({passed_tests}/{total_tests} passed)")
-        if 0 < churn <= 80:
+        if not changed and not all_hidden_passed:
+            failed_c.append("No code modifications were submitted against the repository")
+        elif targeted_score == 0.0 and affected:
+            failed_c.append("Modified files did not target any ground-truth affected defect files")
+        elif 0 < churn <= (
+            350
+            if task_type
+            in {"NEW_PROJECT", "FEATURE_IMPROVEMENT", "ARCHITECTURE_DESIGN", "ALGORITHMIC_SYSTEMS"}
+            else 80
+        ):
             passed_c.append(f"Minimal, focused patch ({churn} total changed lines)")
         if ctx.code_diff_review is not None:
             if ctx.code_diff_review.strengths:

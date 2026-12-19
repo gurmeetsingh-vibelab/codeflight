@@ -4,6 +4,7 @@ import {
   Bot,
   CheckCircle2,
   FileCode2,
+  Mic,
   RefreshCw,
   RotateCcw,
   Save,
@@ -18,28 +19,57 @@ import {
 } from "../../api/organizerApi";
 import { PlatformAgentCategory, PlatformAgentConfig } from "../../types/organizer";
 
-const MODEL_SUGGESTIONS = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"];
+const MODEL_SUGGESTIONS = [
+  "gemini-3.8-flash",
+  "gemini-4-neon",
+  "gemini-3.5-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite"
+];
 
-const CATEGORY_ORDER: Array<{ id: PlatformAgentCategory; label: string }> = [
-  { id: "scenario", label: "Scenario & Defect Injection" },
-  { id: "observer", label: "Live Observers" },
-  { id: "reviewer", label: "Code-Diff & Answer Reviewer" },
-  { id: "judge", label: "Evaluation Judges" },
-  { id: "synthesizer", label: "Synthesizer" }
+function getModelTierBadge(modelName: string): { label: string; tone: string } {
+  const m = (modelName || "").toLowerCase();
+  if (m.includes("lite")) {
+    return { label: "Fast · Lite", tone: "bg-emerald-50 text-emerald-700 border-emerald-200/80" };
+  }
+  if (m.includes("3.8") || m.includes("pro") || m.includes("neon") || m.includes("carbon")) {
+    return { label: "Heavy Coding", tone: "bg-indigo-50 text-indigo-700 border-indigo-200/80" };
+  }
+  return { label: "Balanced", tone: "bg-sky-50 text-sky-700 border-sky-200/80" };
+}
+
+const CATEGORY_ORDER: Array<{ id: PlatformAgentCategory; label: string; shortLabel: string }> = [
+  { id: "scenario", label: "Scenario & Defect Injection", shortLabel: "Scenario" },
+  { id: "observer", label: "Live Observers", shortLabel: "Observers" },
+  { id: "interviewer", label: "Voice Interviewer", shortLabel: "Voice" },
+  { id: "reviewer", label: "Code-Diff & Answer Reviewer", shortLabel: "Reviewer" },
+  { id: "judge", label: "Evaluation Judges", shortLabel: "Judges" },
+  { id: "synthesizer", label: "Synthesizer", shortLabel: "Synthesizer" }
 ];
 
 const CATEGORY_LABEL_MAP: Record<PlatformAgentCategory, string> = {
   scenario: "Scenario & Defect Injection",
   observer: "Live Observer",
+  interviewer: "Voice Interviewer",
   reviewer: "Code-Diff & Answer Reviewer",
   judge: "Evaluation Judge",
   synthesizer: "Synthesizer"
+};
+
+const CATEGORY_BADGE_TONE: Record<PlatformAgentCategory, string> = {
+  scenario: "bg-indigo-50 border-indigo-100 text-indigo-700",
+  observer: "bg-sky-50 border-sky-200 text-sky-700",
+  interviewer: "bg-violet-50 border-violet-200 text-violet-700",
+  reviewer: "bg-indigo-50 border-indigo-100 text-indigo-700",
+  judge: "bg-indigo-50 border-indigo-100 text-indigo-700",
+  synthesizer: "bg-emerald-50 border-emerald-200 text-emerald-700"
 };
 
 export const AgentStudioPanel: React.FC = () => {
   const [agents, setAgents] = useState<PlatformAgentConfig[]>([]);
   const [aiStatus, setAiStatus] = useState<OrganizerAiStatus | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [categoryFilter, setCategoryFilter] = useState<PlatformAgentCategory | "all">("all");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -47,7 +77,7 @@ export const AgentStudioPanel: React.FC = () => {
   const [toast, setToast] = useState<string | null>(null);
 
   // Draft editor state for currently selected agent
-  const [model, setModel] = useState("gemini-2.5-flash");
+  const [model, setModel] = useState("gemini-3.8-flash");
   const [enabled, setEnabled] = useState(true);
   const [weightInput, setWeightInput] = useState<string>("");
   const [systemInstructions, setSystemInstructions] = useState("");
@@ -61,7 +91,7 @@ export const AgentStudioPanel: React.FC = () => {
   };
 
   const hydrateDraft = (agent: PlatformAgentConfig) => {
-    setModel(agent.model || "gemini-2.5-flash");
+    setModel(agent.model || "gemini-3.5-flash");
     setEnabled(agent.enabled);
     setWeightInput(
       agent.weight !== null && agent.weight !== undefined ? String(agent.weight) : ""
@@ -125,7 +155,7 @@ export const AgentStudioPanel: React.FC = () => {
         ? String(selectedAgent.weight)
         : "";
     return (
-      model !== (selectedAgent.model || "gemini-2.5-flash") ||
+      model !== (selectedAgent.model || "gemini-3.5-flash") ||
       enabled !== selectedAgent.enabled ||
       (isJudge && weightInput !== savedWeight) ||
       systemInstructions !== (selectedAgent.system_instructions ?? "") ||
@@ -134,11 +164,16 @@ export const AgentStudioPanel: React.FC = () => {
   }, [selectedAgent, model, enabled, isJudge, weightInput, systemInstructions, skillMarkdown]);
 
   const groupedAgents = useMemo(() => {
-    return CATEGORY_ORDER.map((group) => ({
-      ...group,
-      items: agents.filter((a) => a.category === group.id)
-    })).filter((g) => g.items.length > 0);
-  }, [agents]);
+    const groups = CATEGORY_ORDER.filter(
+      (group) => categoryFilter === "all" || group.id === categoryFilter
+    )
+      .map((group) => ({
+        ...group,
+        items: agents.filter((a) => a.category === group.id)
+      }))
+      .filter((g) => g.items.length > 0);
+    return groups;
+  }, [agents, categoryFilter]);
 
   const judgeWeightSum = useMemo(() => {
     const judges = agents.filter((a) => a.category === "judge" && a.enabled);
@@ -166,7 +201,7 @@ export const AgentStudioPanel: React.FC = () => {
       }
 
       const updated = await updatePlatformAgent(selectedAgent.agent_id, {
-        model: model.trim() || "gemini-2.5-flash",
+        model: model.trim() || "gemini-3.5-flash",
         enabled,
         ...(isJudge ? { weight: parsedWeight } : {}),
         system_instructions: systemInstructions,
@@ -315,11 +350,55 @@ export const AgentStudioPanel: React.FC = () => {
             </button>
           </div>
 
+          <div className="px-3 py-2 border-b border-[#f2f4f7] bg-slate-50/60 flex flex-wrap gap-1">
+            <button
+              type="button"
+              onClick={() => setCategoryFilter("all")}
+              className={`px-2 py-1 rounded-lg text-[10px] font-semibold transition ${
+                categoryFilter === "all"
+                  ? "bg-slate-900 text-white"
+                  : "bg-white border border-[#e4e7ec] text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              All ({agents.length})
+            </button>
+            {CATEGORY_ORDER.filter((cat) => agents.some((a) => a.category === cat.id)).map(
+              (cat) => {
+                const active = categoryFilter === cat.id;
+                const isVoice = cat.id === "interviewer";
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setCategoryFilter(cat.id)}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-semibold inline-flex items-center gap-1 transition ${
+                      active
+                        ? isVoice
+                          ? "bg-violet-600 text-white"
+                          : "bg-slate-900 text-white"
+                        : isVoice
+                        ? "bg-violet-50/70 border border-violet-200 text-violet-700 hover:bg-violet-100/70"
+                        : "bg-white border border-[#e4e7ec] text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    {isVoice && <Mic className="w-2.5 h-2.5" />}
+                    {cat.shortLabel}
+                  </button>
+                );
+              }
+            )}
+          </div>
+
           <div className="divide-y divide-[#f2f4f7]">
             {groupedAgents.map((group) => (
               <div key={group.id} className="p-2.5 space-y-1">
                 <div className="px-2.5 py-1 flex items-center justify-between">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  <span
+                    className={`text-[10px] font-semibold uppercase tracking-wider inline-flex items-center gap-1 ${
+                      group.id === "interviewer" ? "text-violet-600" : "text-slate-400"
+                    }`}
+                  >
+                    {group.id === "interviewer" && <Mic className="w-3 h-3" />}
                     {group.label}
                   </span>
                   {group.id === "judge" && (
@@ -331,6 +410,7 @@ export const AgentStudioPanel: React.FC = () => {
 
                 {group.items.map((agent) => {
                   const active = agent.agent_id === selectedId;
+                  const tier = getModelTierBadge(agent.model);
                   return (
                     <button
                       key={agent.agent_id}
@@ -355,12 +435,23 @@ export const AgentStudioPanel: React.FC = () => {
                         />
                         <div className="min-w-0">
                           <div className="text-xs font-semibold truncate">{agent.display_name}</div>
-                          <div
-                            className={`text-[10px] font-mono truncate mt-0.5 ${
-                              active ? "text-slate-300" : "text-slate-400"
-                            }`}
-                          >
-                            {agent.model}
+                          <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                            <span
+                              className={`text-[10px] font-mono truncate ${
+                                active ? "text-slate-300" : "text-slate-400"
+                              }`}
+                            >
+                              {agent.model}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full text-[9px] font-medium border ${
+                                active
+                                  ? "bg-white/10 text-slate-200 border-white/15"
+                                  : tier.tone
+                              }`}
+                            >
+                              {tier.label}
+                            </span>
                           </div>
                         </div>
                       </div>
@@ -398,7 +489,13 @@ export const AgentStudioPanel: React.FC = () => {
                     <h2 className="text-base font-semibold text-slate-900">
                       {selectedAgent.display_name}
                     </h2>
-                    <span className="px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-100 text-indigo-700 text-[10px] font-semibold">
+                    <span
+                      className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold inline-flex items-center gap-1 ${
+                        CATEGORY_BADGE_TONE[selectedAgent.category] ??
+                        "bg-indigo-50 border-indigo-100 text-indigo-700"
+                      }`}
+                    >
+                      {selectedAgent.category === "interviewer" && <Mic className="w-3 h-3" />}
                       {CATEGORY_LABEL_MAP[selectedAgent.category]}
                     </span>
                     <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-mono text-[10px]">

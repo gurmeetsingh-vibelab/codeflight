@@ -15,16 +15,32 @@ import {
   Terminal
 } from "lucide-react";
 import { updateAssessmentPolicy } from "../../api/organizerApi";
-import { AssessmentItem } from "../../types/organizer";
+import {
+  AssessmentItem,
+  ScoringRubricConfig,
+  VoiceVivaDepth
+} from "../../types/organizer";
+import { BriefLibraryTab, BriefTemplateLibraryModal } from "./BriefTemplateLibraryModal";
+import {
+  buildDefaultScoringRubric,
+  ScoringRubricConfigPanel
+} from "./ScoringRubricConfigPanel";
 import { TemplateLibraryModal, TemplateLibraryTab } from "./TemplateLibraryModal";
+import { VivaQuestionConfig } from "./VivaQuestionConfig";
 
 interface Props {
   assessment: AssessmentItem;
   onBack: () => void;
   onAssessmentUpdated: (updated: AssessmentItem) => void;
+  onOpenScoringGuidelines?: () => void;
 }
 
-const MODEL_SUGGESTIONS = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"];
+const MODEL_SUGGESTIONS = [
+  "gemini-3.5-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-3.8-flash",
+  "gemini-4-neon"
+];
 
 const INSTRUCTION_PRESETS: Array<{
   id: string;
@@ -58,7 +74,8 @@ const INSTRUCTION_PRESETS: Array<{
 export const AiPolicyConsole: React.FC<Props> = ({
   assessment,
   onBack,
-  onAssessmentUpdated
+  onAssessmentUpdated,
+  onOpenScoringGuidelines
 }) => {
   const activeAssessment = assessment;
 
@@ -70,10 +87,28 @@ export const AiPolicyConsole: React.FC<Props> = ({
   const [chatSkillMd, setChatSkillMd] = useState("");
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [libraryTab, setLibraryTab] = useState<TemplateLibraryTab>("bundles");
+  const [briefLibraryOpen, setBriefLibraryOpen] = useState(false);
+  const [briefLibraryTab, setBriefLibraryTab] = useState<BriefLibraryTab>("problems");
   const [problemStatementMd, setProblemStatementMd] = useState("");
   const [assessmentGuidelinesMd, setAssessmentGuidelinesMd] = useState("");
   const [candidateApiKey, setCandidateApiKey] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
+
+  // Live Observation & Voice Viva
+  const [screenObserverEnabled, setScreenObserverEnabled] = useState(false);
+  const [screenCaptureIntervalSeconds, setScreenCaptureIntervalSeconds] = useState(30);
+  const [voiceVivaEnabled, setVoiceVivaEnabled] = useState(false);
+  const [voiceVivaQuestions, setVoiceVivaQuestions] = useState<string[]>([]);
+  const [voiceVivaDepth, setVoiceVivaDepth] = useState<VoiceVivaDepth>("STANDARD");
+  const [voiceVivaMaxFollowups, setVoiceVivaMaxFollowups] = useState<number>(1);
+  const [scoringRubric, setScoringRubric] = useState<ScoringRubricConfig>(() =>
+    assessment.scoring_rubric
+      ? { ...assessment.scoring_rubric }
+      : buildDefaultScoringRubric(assessment.difficulty, assessment.role_track, {
+          voiceVivaEnabled: assessment.voice_viva_enabled ?? false,
+          aiHarnessEnabled: assessment.ai_harness_enabled ?? true
+        })
+  );
 
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
@@ -93,6 +128,20 @@ export const AiPolicyConsole: React.FC<Props> = ({
     setProblemStatementMd(a.problem_statement_md ?? "");
     setAssessmentGuidelinesMd(a.assessment_guidelines_md ?? "");
     setCandidateApiKey(a.candidate_api_key ?? "");
+    setScreenObserverEnabled(a.screen_observer_enabled ?? false);
+    setScreenCaptureIntervalSeconds(a.screen_capture_interval_seconds ?? 30);
+    setVoiceVivaEnabled(a.voice_viva_enabled ?? false);
+    setVoiceVivaQuestions(a.voice_viva_questions ? [...a.voice_viva_questions] : []);
+    setVoiceVivaDepth(a.voice_viva_depth ?? "STANDARD");
+    setVoiceVivaMaxFollowups(a.voice_viva_max_followups ?? 1);
+    setScoringRubric(
+      a.scoring_rubric
+        ? { ...a.scoring_rubric }
+        : buildDefaultScoringRubric(a.difficulty, a.role_track, {
+            voiceVivaEnabled: a.voice_viva_enabled ?? false,
+            aiHarnessEnabled: a.ai_harness_enabled ?? true
+          })
+    );
     setShowApiKey(false);
     setError(null);
     setSaveMessage(null);
@@ -112,6 +161,28 @@ export const AiPolicyConsole: React.FC<Props> = ({
         ? String(activeAssessment.ai_prompt_budget)
         : "";
 
+    const savedQuestions = activeAssessment.voice_viva_questions ?? [];
+    const questionsChanged =
+      voiceVivaQuestions.length !== savedQuestions.length ||
+      voiceVivaQuestions.some((q, i) => q !== savedQuestions[i]);
+
+    const savedRubric =
+      activeAssessment.scoring_rubric ??
+      buildDefaultScoringRubric(activeAssessment.difficulty, activeAssessment.role_track, {
+        voiceVivaEnabled: activeAssessment.voice_viva_enabled ?? false,
+        aiHarnessEnabled: activeAssessment.ai_harness_enabled ?? true
+      });
+    const rubricChanged =
+      scoringRubric.preset_id !== savedRubric.preset_id ||
+      scoringRubric.evaluation_context !== savedRubric.evaluation_context ||
+      Math.abs(scoringRubric.weight_patch_and_tests - savedRubric.weight_patch_and_tests) > 0.001 ||
+      Math.abs(scoringRubric.weight_root_cause - savedRubric.weight_root_cause) > 0.001 ||
+      Math.abs(scoringRubric.weight_ai_collab - savedRubric.weight_ai_collab) > 0.001 ||
+      Math.abs(scoringRubric.weight_voice_viva - savedRubric.weight_voice_viva) > 0.001 ||
+      scoringRubric.voice_viva_separate_score !== savedRubric.voice_viva_separate_score ||
+      Math.round(scoringRubric.pass_threshold) !== Math.round(savedRubric.pass_threshold) ||
+      scoringRubric.require_must_pass_tests !== savedRubric.require_must_pass_tests;
+
     return (
       aiHarnessEnabled !== (activeAssessment.ai_harness_enabled ?? true) ||
       sandboxGeminiEnabled !== (activeAssessment.sandbox_gemini_api_enabled ?? true) ||
@@ -121,7 +192,14 @@ export const AiPolicyConsole: React.FC<Props> = ({
       chatSkillMd !== (activeAssessment.candidate_chat_skill_md ?? "") ||
       problemStatementMd !== (activeAssessment.problem_statement_md ?? "") ||
       assessmentGuidelinesMd !== (activeAssessment.assessment_guidelines_md ?? "") ||
-      candidateApiKey !== (activeAssessment.candidate_api_key ?? "")
+      candidateApiKey !== (activeAssessment.candidate_api_key ?? "") ||
+      screenObserverEnabled !== (activeAssessment.screen_observer_enabled ?? false) ||
+      screenCaptureIntervalSeconds !== (activeAssessment.screen_capture_interval_seconds ?? 30) ||
+      voiceVivaEnabled !== (activeAssessment.voice_viva_enabled ?? false) ||
+      voiceVivaDepth !== (activeAssessment.voice_viva_depth ?? "STANDARD") ||
+      voiceVivaMaxFollowups !== (activeAssessment.voice_viva_max_followups ?? 1) ||
+      questionsChanged ||
+      rubricChanged
     );
   }, [
     activeAssessment,
@@ -133,7 +211,14 @@ export const AiPolicyConsole: React.FC<Props> = ({
     chatSkillMd,
     problemStatementMd,
     assessmentGuidelinesMd,
-    candidateApiKey
+    candidateApiKey,
+    screenObserverEnabled,
+    screenCaptureIntervalSeconds,
+    voiceVivaEnabled,
+    voiceVivaQuestions,
+    voiceVivaDepth,
+    voiceVivaMaxFollowups,
+    scoringRubric
   ]);
 
   const applyPreset = (preset: (typeof INSTRUCTION_PRESETS)[number]) => {
@@ -155,6 +240,17 @@ export const AiPolicyConsole: React.FC<Props> = ({
         throw new Error("Prompt budget must be a valid number between 1 and 200.");
       }
 
+      const totalRubricWeight =
+        scoringRubric.weight_patch_and_tests +
+        scoringRubric.weight_root_cause +
+        scoringRubric.weight_ai_collab +
+        (scoringRubric.voice_viva_separate_score ? 0 : scoringRubric.weight_voice_viva);
+      if (totalRubricWeight <= 0) {
+        throw new Error(
+          "Scoring rubric weights cannot all be 0%. Normalize weights or apply a recommended preset."
+        );
+      }
+
       const updated = await updateAssessmentPolicy(activeAssessment.assessment_id, {
         ai_harness_enabled: aiHarnessEnabled,
         sandbox_gemini_api_enabled: sandboxGeminiEnabled,
@@ -164,7 +260,14 @@ export const AiPolicyConsole: React.FC<Props> = ({
         candidate_chat_skill_md: chatSkillMd.trim(),
         problem_statement_md: problemStatementMd.trim(),
         assessment_guidelines_md: assessmentGuidelinesMd.trim(),
-        candidate_api_key: candidateApiKey.trim() || null
+        candidate_api_key: candidateApiKey.trim() || null,
+        screen_observer_enabled: screenObserverEnabled,
+        screen_capture_interval_seconds: screenCaptureIntervalSeconds,
+        voice_viva_enabled: voiceVivaEnabled,
+        voice_viva_questions: voiceVivaQuestions.map((q) => q.trim()).filter(Boolean),
+        voice_viva_depth: voiceVivaDepth,
+        voice_viva_max_followups: voiceVivaMaxFollowups,
+        scoring_rubric: scoringRubric
       });
 
       onAssessmentUpdated(updated);
@@ -322,6 +425,17 @@ export const AiPolicyConsole: React.FC<Props> = ({
                       {val}
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    onClick={() => setPromptBudget("")}
+                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition ${
+                      promptBudget.trim() === ""
+                        ? "bg-slate-900 text-white border-slate-900"
+                        : "bg-white text-slate-600 border-[#e4e7ec] hover:bg-slate-50"
+                    }`}
+                  >
+                    Unlimited
+                  </button>
                 </div>
               </div>
               <p className="text-[11px] text-slate-500 mt-1">
@@ -456,27 +570,53 @@ export const AiPolicyConsole: React.FC<Props> = ({
 
         {/* Section 3: Problem Statement & Assessment Guidelines */}
         <div className="bg-white border border-[#e4e7ec] rounded-2xl p-6 shadow-[0_1px_2px_rgba(16,24,40,0.04)] space-y-5">
-          <div className="flex items-center gap-2.5 pb-4 border-b border-[#f2f4f7]">
-            <div className="w-8 h-8 rounded-xl bg-slate-100 border border-[#e4e7ec] text-slate-700 flex items-center justify-center">
-              <FileText className="w-4 h-4" />
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#f2f4f7]">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-slate-100 border border-[#e4e7ec] text-slate-700 flex items-center justify-center">
+                <FileText className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Problem Statement &amp; Assessment Guidelines
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Customize the Markdown content shown in the candidate&apos;s Problem and
+                  Instructions tabs.
+                </p>
+              </div>
             </div>
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900">
-                Problem Statement &amp; Assessment Guidelines
-              </h3>
-              <p className="text-xs text-slate-500">
-                Customize the Markdown content shown in the candidate&apos;s Problem and
-                Instructions tabs.
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setBriefLibraryTab("bundles");
+                setBriefLibraryOpen(true);
+              }}
+              className="px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/70 text-indigo-700 text-xs font-semibold inline-flex items-center gap-1.5 transition"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              Brief &amp; Guidelines Library
+            </button>
           </div>
 
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-semibold text-slate-900">Problem Statement</label>
-              <span className="text-[11px] font-mono text-slate-400">
-                {problemStatementMd.length} / 10000 chars
-              </span>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBriefLibraryTab("problems");
+                    setBriefLibraryOpen(true);
+                  }}
+                  className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1"
+                >
+                  <BookOpen className="w-3 h-3" />
+                  Browse Problems
+                </button>
+                <span className="text-[11px] font-mono text-slate-400">
+                  {problemStatementMd.length} / 10000 chars
+                </span>
+              </div>
             </div>
             <p className="text-[11px] text-slate-500">
               Write the full problem statement for candidates, or leave blank to auto-generate from
@@ -495,9 +635,22 @@ export const AiPolicyConsole: React.FC<Props> = ({
           <div className="space-y-2 pt-3 border-t border-[#f2f4f7]">
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-semibold text-slate-900">Assessment Guidelines</label>
-              <span className="text-[11px] font-mono text-slate-400">
-                {assessmentGuidelinesMd.length} / 10000 chars
-              </span>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBriefLibraryTab("guidelines");
+                    setBriefLibraryOpen(true);
+                  }}
+                  className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1"
+                >
+                  <BookOpen className="w-3 h-3" />
+                  Browse Guidelines
+                </button>
+                <span className="text-[11px] font-mono text-slate-400">
+                  {assessmentGuidelinesMd.length} / 10000 chars
+                </span>
+              </div>
             </div>
             <p className="text-[11px] text-slate-500">
               Write instructions, expectations, and rules shown in the candidate&apos;s Instructions
@@ -606,6 +759,33 @@ export const AiPolicyConsole: React.FC<Props> = ({
           </div>
         </div>
 
+        {/* Section 5: Live Observation & Voice Viva */}
+        <VivaQuestionConfig
+          screenObserverEnabled={screenObserverEnabled}
+          onScreenObserverEnabledChange={setScreenObserverEnabled}
+          screenCaptureIntervalSeconds={screenCaptureIntervalSeconds}
+          onScreenCaptureIntervalSecondsChange={setScreenCaptureIntervalSeconds}
+          voiceVivaEnabled={voiceVivaEnabled}
+          onVoiceVivaEnabledChange={setVoiceVivaEnabled}
+          voiceVivaQuestions={voiceVivaQuestions}
+          onVoiceVivaQuestionsChange={setVoiceVivaQuestions}
+          voiceVivaDepth={voiceVivaDepth}
+          onVoiceVivaDepthChange={setVoiceVivaDepth}
+          voiceVivaMaxFollowups={voiceVivaMaxFollowups}
+          onVoiceVivaMaxFollowupsChange={setVoiceVivaMaxFollowups}
+        />
+
+        {/* Section 6: Scoring Profile & Weightages */}
+        <ScoringRubricConfigPanel
+          difficulty={activeAssessment.difficulty}
+          roleTrack={activeAssessment.role_track}
+          voiceVivaEnabled={voiceVivaEnabled}
+          aiHarnessEnabled={aiHarnessEnabled}
+          value={scoringRubric}
+          onChange={setScoringRubric}
+          onOpenGuidelines={onOpenScoringGuidelines}
+        />
+
         {/* Footer Save Bar */}
         <div className="flex items-center justify-between pt-1">
           <button
@@ -644,6 +824,25 @@ export const AiPolicyConsole: React.FC<Props> = ({
           setChatInstructions(instructions);
           setChatSkillMd(skillMd);
           setSaveMessage(`Loaded "${name}" preset — click Save Settings to apply.`);
+        }}
+      />
+
+      <BriefTemplateLibraryModal
+        open={briefLibraryOpen}
+        initialTab={briefLibraryTab}
+        onClose={() => setBriefLibraryOpen(false)}
+        onApplyProblem={(content, name) => {
+          setProblemStatementMd(content);
+          setSaveMessage(`Loaded "${name}" problem statement — click Save Settings to apply.`);
+        }}
+        onApplyGuidelines={(content, name) => {
+          setAssessmentGuidelinesMd(content);
+          setSaveMessage(`Loaded "${name}" guidelines — click Save Settings to apply.`);
+        }}
+        onApplyBundle={(problemMd, guidelinesMd, name) => {
+          setProblemStatementMd(problemMd);
+          setAssessmentGuidelinesMd(guidelinesMd);
+          setSaveMessage(`Loaded "${name}" brief pack — click Save Settings to apply.`);
         }}
       />
     </div>

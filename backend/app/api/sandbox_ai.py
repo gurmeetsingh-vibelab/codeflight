@@ -16,6 +16,11 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.api.deps import get_app_settings, get_collector, get_repo, get_session_or_404
 from app.middleware import ensure_session_not_expired
+from app.schemas.session import (
+    SessionConfig,
+    generate_sandbox_proxy_token,
+    is_scoped_sandbox_token,
+)
 
 router = APIRouter(prefix="/api/v1/sessions/{session_id}/sandbox", tags=["sandbox-ai"])
 
@@ -58,6 +63,20 @@ def _assemble_prompt_text(payload: SandboxGeminiRequest) -> str:
     return "\n\n".join(parts)
 
 
+async def _ensure_sandbox_proxy_token(session: SessionConfig, repo: object) -> str:
+    """Guarantee a session-scoped opaque proxy token (`bf_cand_...`) without exposing raw API keys."""
+    if is_scoped_sandbox_token(session.candidate_sandbox_token):
+        return (session.candidate_sandbox_token or "").strip()
+    if is_scoped_sandbox_token(session.candidate_api_key):
+        # Cleanly migrate legacy sessions that stored bf_cand_* in candidate_api_key
+        session.candidate_sandbox_token = (session.candidate_api_key or "").strip()
+        session.candidate_api_key = None
+    else:
+        session.candidate_sandbox_token = generate_sandbox_proxy_token()
+    await repo.save_session(session)  # type: ignore[attr-defined]
+    return session.candidate_sandbox_token
+
+
 @router.get("/info")
 async def get_sandbox_ai_info(session_id: str, request: Request) -> dict[str, object]:
     """Return safe, non-secret Sandbox Gemini API metadata for the candidate Instructions panel."""
@@ -83,25 +102,23 @@ async def get_sandbox_ai_info(session_id: str, request: Request) -> dict[str, ob
         else None
     )
 
-    api_key: str | None = None
+    proxy_token: str | None = None
+    key_source: str | None = None
     if session.sandbox_gemini_api_enabled:
-        if not session.candidate_api_key:
-            session.candidate_api_key = f"bf_cand_{secrets.token_hex(12)}"
-            await repo.save_session(session)
-        api_key = session.candidate_api_key
-
-    key_source = (
-        "organizer_key"
-        if (api_key and api_key.startswith("AIza"))
-        else ("scoped_proxy_token" if api_key else None)
-    )
+        proxy_token = await _ensure_sandbox_proxy_token(session, repo)
+        has_organizer_key = bool(
+            session.candidate_api_key
+            and session.candidate_api_key.strip()
+            and not is_scoped_sandbox_token(session.candidate_api_key)
+        )
+        key_source = "organizer_key_proxied" if has_organizer_key else "scoped_proxy_token"
 
     return {
         "session_id": session_id,
         "enabled": session.sandbox_gemini_api_enabled,
         "endpoint_url": f"{settings.public_api_base_url}/api/v1/sessions/{session_id}/sandbox/gemini",
         "env_var_name": "BUGFORGE_GEMINI_ENDPOINT",
-        "api_key": api_key,
+        "api_key": proxy_token,
         "key_source": key_source,
         "prompts_used": used_prompts,
         "prompt_budget": session.ai_prompt_budget,
@@ -140,16 +157,18 @@ async def call_sandbox_gemini(
             detail="Organizer disabled Gemini API access for custom workflows in this assessment.",
         )
 
-    provided_key = _extract_candidate_key_header(request)
-    if provided_key is not None:
-        expected_key = (session.candidate_api_key or "").strip()
-        if not expected_key or not secrets.compare_digest(provided_key, expected_key):
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid candidate sandbox API key.",
-            )
-
     repo = get_repo(request)
+    expected_token = await _ensure_sandbox_proxy_token(session, repo)
+    provided_key = _extract_candidate_key_header(request)
+    if not provided_key or not secrets.compare_digest(provided_key, expected_token):
+        raise HTTPException(
+            status_code=401,
+            detail=(
+                "Missing or invalid candidate sandbox proxy token. "
+                "Pass X-API-Key: $CANDIDATE_GEMINI_API_KEY (or Authorization: Bearer ...)."
+            ),
+        )
+
     events = await repo.list_events(session_id)
     prior_prompts = [e for e in events if e.event_type == "AI_PROMPT"]
     used_prompts = len(prior_prompts)

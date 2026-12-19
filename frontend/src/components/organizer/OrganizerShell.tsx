@@ -5,6 +5,7 @@ import {
   Users,
   Bot,
   ArrowLeft,
+  Home,
   Play,
   ExternalLink,
   RefreshCw,
@@ -18,6 +19,7 @@ import {
   FolderCode,
   OctagonX,
   RotateCcw,
+  Scale,
   Trash2,
   AlertCircle,
   X
@@ -33,10 +35,16 @@ import {
   stopSession
 } from "../../api/organizerApi";
 import { AssessmentItem, SubmissionRow } from "../../types/organizer";
+import {
+  formatDifficultyLabel,
+  formatTaskTypeLabel,
+  formatTrackLabel
+} from "../../data/assessmentCatalog";
 import { CreateAssessmentForm } from "./CreateAssessmentForm";
 import { CandidateReportView } from "./CandidateReportView";
 import { AiPolicyConsole } from "./AiPolicyConsole";
 import { AgentStudioPanel } from "./AgentStudioPanel";
+import { ScoringGuidelinesPanel } from "./ScoringGuidelinesPanel";
 import { OrganizerWorkspaceStudio } from "./OrganizerWorkspaceStudio";
 import { ConfirmDeleteModal, ConfirmStopModal, RestartTimerModal } from "./LifecycleModals";
 
@@ -45,7 +53,7 @@ interface Props {
   onPreviewCandidate: (inviteCode: string) => void;
 }
 
-type NavTab = "assessments" | "create" | "reviews" | "agents";
+type NavTab = "assessments" | "create" | "reviews" | "agents" | "scoring";
 
 type LifecycleModalState =
   | { kind: "stop-assessment"; assessment: AssessmentItem }
@@ -117,6 +125,13 @@ export const OrganizerShell: React.FC<Props> = ({ onExitToLanding, onPreviewCand
     setEditingAssessmentId(null);
     setStudioAssessmentId(assessmentId);
     setNav("assessments");
+  };
+
+  const handleOpenScoringGuidelines = () => {
+    setSelectedSessionId(null);
+    setEditingAssessmentId(null);
+    setStudioAssessmentId(null);
+    setNav("scoring");
   };
 
   const editingAssessment = editingAssessmentId
@@ -322,6 +337,12 @@ export const OrganizerShell: React.FC<Props> = ({ onExitToLanding, onPreviewCand
         subtitle:
           "Configure models, weights, system instructions, and skill files for setup and review agents."
       }
+    : nav === "scoring"
+    ? {
+        title: "Scoring Guidelines & Calibration",
+        subtitle:
+          "Transparent scoring formulas, anti-inflation rules, university vs. industry bands, and Voice Viva policy."
+      }
     : {
         title: "Candidate Reviews & Traces",
         subtitle: "Inspect candidate submissions, authorship ratios, and evaluation scorecards."
@@ -354,6 +375,11 @@ export const OrganizerShell: React.FC<Props> = ({ onExitToLanding, onPreviewCand
       id: "agents",
       label: "Agents",
       icon: <Bot className="w-4 h-4" />
+    },
+    {
+      id: "scoring",
+      label: "Scoring Guide",
+      icon: <Scale className="w-4 h-4" />
     }
   ];
 
@@ -376,15 +402,20 @@ export const OrganizerShell: React.FC<Props> = ({ onExitToLanding, onPreviewCand
       {/* Sidebar (hidden when printing a report) */}
       <aside className="w-64 bg-white border-r border-[#e4e7ec] flex flex-col justify-between p-4 shrink-0 no-print">
         <div className="space-y-6">
-          <div className="flex items-center gap-2.5 px-2.5 pt-1">
-            <div className="w-8 h-8 rounded-lg bg-slate-900 text-white font-bold flex items-center justify-center text-xs tracking-tight shadow-sm">
+          <button
+            type="button"
+            onClick={onExitToLanding}
+            title="Back to CodeFlight Home"
+            className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-left hover:bg-slate-50 transition group"
+          >
+            <div className="w-8 h-8 rounded-lg bg-slate-900 group-hover:bg-slate-800 text-white font-bold flex items-center justify-center text-xs tracking-tight shadow-sm transition shrink-0">
               CF
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="font-semibold text-sm leading-tight text-slate-900">CodeFlight</div>
               <div className="text-[11px] text-slate-500">Organizer Console</div>
             </div>
-          </div>
+          </button>
 
           <div className="space-y-1">
             <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
@@ -437,10 +468,15 @@ export const OrganizerShell: React.FC<Props> = ({ onExitToLanding, onPreviewCand
             <span className="leading-tight">Isolated Workspaces Active</span>
           </div>
           <button
+            type="button"
             onClick={onExitToLanding}
-            className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-slate-500 hover:text-slate-900 hover:bg-slate-50 transition"
+            className="group w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-transparent hover:border-[#e4e7ec] text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition"
           >
-            <ArrowLeft className="w-3.5 h-3.5" /> Switch Portal
+            <span className="flex items-center gap-2">
+              <Home className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-700 transition" />
+              <span>Back to Home</span>
+            </span>
+            <ArrowLeft className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-700 group-hover:-translate-x-0.5 transition-all" />
           </button>
         </div>
       </aside>
@@ -515,14 +551,18 @@ export const OrganizerShell: React.FC<Props> = ({ onExitToLanding, onPreviewCand
               assessment={editingAssessment}
               onBack={() => setEditingAssessmentId(null)}
               onAssessmentUpdated={handleAssessmentUpdated}
+              onOpenScoringGuidelines={handleOpenScoringGuidelines}
             />
           ) : nav === "create" ? (
             <CreateAssessmentForm
               onCreated={handleAssessmentCreated}
               onPreviewCandidate={onPreviewCandidate}
+              onOpenScoringGuidelines={handleOpenScoringGuidelines}
             />
           ) : nav === "agents" ? (
             <AgentStudioPanel />
+          ) : nav === "scoring" ? (
+            <ScoringGuidelinesPanel />
           ) : nav === "assessments" ? (
             <div className="space-y-6">
               {/* Executive KPI Cards */}
@@ -654,11 +694,18 @@ export const OrganizerShell: React.FC<Props> = ({ onExitToLanding, onPreviewCand
                                 </div>
                               </td>
                               <td className="py-3.5 px-4">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="px-2 py-0.5 rounded-md bg-slate-100 uppercase font-mono font-semibold text-slate-700 text-[10px]">
-                                    {a.role_track}
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="px-2 py-0.5 rounded-md bg-slate-100 font-semibold text-slate-700 text-[10px]">
+                                    {formatTrackLabel(a.role_track)}
                                   </span>
-                                  <span className="text-slate-500 text-[11px]">{a.task_type}</span>
+                                  {a.difficulty && (
+                                    <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-medium text-[10px]">
+                                      {formatDifficultyLabel(a.difficulty)}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-slate-500 text-[11px] mt-1">
+                                  {formatTaskTypeLabel(a.task_type)}
                                 </div>
                               </td>
                               <td className="py-3.5 px-4">

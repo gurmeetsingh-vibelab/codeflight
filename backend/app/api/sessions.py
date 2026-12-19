@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import secrets
 from datetime import timedelta
 
 from fastapi import APIRouter, HTTPException, Request
@@ -14,7 +13,13 @@ from app.api.deps import get_app_settings, get_collector, get_repo, get_session_
 from app.chaos import inject_incident
 from app.ingestion import IngestionError, ValidationError, ingest_repository
 from app.schemas.common import utc_now
-from app.schemas.session import SessionConfig, SessionCreateRequest
+from app.schemas.session import (
+    SessionConfig,
+    SessionCreateRequest,
+    dump_session_for_candidate,
+    generate_sandbox_proxy_token,
+    is_scoped_sandbox_token,
+)
 
 router = APIRouter(prefix="/api/v1/sessions", tags=["sessions"])
 
@@ -32,12 +37,12 @@ async def create_session(payload: SessionCreateRequest, request: Request) -> dic
         else None
     )
     provided_key = (payload.candidate_api_key or "").strip()
-    if provided_key:
-        resolved_candidate_key: str | None = provided_key
-    elif payload.sandbox_gemini_api_enabled:
-        resolved_candidate_key = f"bf_cand_{secrets.token_hex(12)}"
-    else:
-        resolved_candidate_key = None
+    upstream_key = provided_key if (provided_key and not is_scoped_sandbox_token(provided_key)) else None
+    sandbox_token = (
+        provided_key
+        if is_scoped_sandbox_token(provided_key)
+        else (generate_sandbox_proxy_token() if payload.sandbox_gemini_api_enabled else None)
+    )
 
     session = SessionConfig(
         role_track=payload.role_track,
@@ -58,7 +63,8 @@ async def create_session(payload: SessionCreateRequest, request: Request) -> dic
         candidate_chat_skill_md=payload.candidate_chat_skill_md,
         candidate_chat_skills=list(payload.candidate_chat_skills),
         candidate_gemini_model=payload.candidate_gemini_model,
-        candidate_api_key=resolved_candidate_key,
+        candidate_api_key=upstream_key,
+        candidate_sandbox_token=sandbox_token,
         allow_direct_coding_agent=payload.allow_direct_coding_agent,
         status="PROVISIONING",
         started_at=now,
@@ -97,7 +103,7 @@ async def create_session(payload: SessionCreateRequest, request: Request) -> dic
     await repo.save_ground_truth(provisioned.ground_truth)
 
     return {
-        "session": session.model_dump(mode="json"),
+        "session": dump_session_for_candidate(session),
         "incident_ticket": provisioned.ground_truth.incident_ticket.model_dump(mode="json"),
     }
 
@@ -107,7 +113,7 @@ async def list_sessions(request: Request, limit: int = 25) -> dict[str, object]:
     """List recent sessions."""
     repo = get_repo(request)
     sessions = await repo.list_sessions(limit=limit)
-    return {"sessions": [s.model_dump(mode="json") for s in sessions]}
+    return {"sessions": [dump_session_for_candidate(s) for s in sessions]}
 
 
 @router.get("/{session_id}")
@@ -128,7 +134,7 @@ async def get_session_details(session_id: str, request: Request) -> dict[str, ob
         remaining_seconds = max(0, int((session.expires_at - utc_now()).total_seconds()))
 
     return {
-        "session": session.model_dump(mode="json"),
+        "session": dump_session_for_candidate(session),
         "incident_ticket": gt.incident_ticket.model_dump(mode="json") if gt else None,
         "remaining_seconds": remaining_seconds,
         "budget_usage": {

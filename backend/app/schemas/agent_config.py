@@ -13,6 +13,8 @@ PlatformAgentId = Literal[
     "chaos_agent",
     "observer_execution",
     "observer_ai_collab",
+    "observer_screen",
+    "voice_interviewer",
     "judge_root_cause",
     "judge_ai_collab",
     "judge_patch_quality",
@@ -23,20 +25,27 @@ PlatformAgentId = Literal[
 PlatformAgentCategory = Literal[
     "scenario",
     "observer",
+    "interviewer",
     "judge",
     "reviewer",
     "synthesizer",
 ]
 
 
+# Multi-tier Gemini model allocation (cost & latency vs. deep coding/reasoning quality)
+MODEL_TIER_CODING = "gemini-3.8-flash"
+MODEL_TIER_BALANCED = "gemini-3.5-flash"
+MODEL_TIER_LITE = "gemini-3.5-flash-lite"
+
+
 class PlatformAgentConfig(StrictModel):
-    """Persisted Organizer configuration for one of the 8 platform agents."""
+    """Persisted Organizer configuration for one of the 10 platform agents."""
 
     agent_id: PlatformAgentId
     display_name: str = Field(min_length=2, max_length=120)
     category: PlatformAgentCategory
     description: str = Field(min_length=4, max_length=600)
-    model: str = Field(default="gemini-2.5-flash", min_length=1, max_length=128)
+    model: str = Field(default=MODEL_TIER_BALANCED, min_length=1, max_length=128)
     system_instructions: str = Field(min_length=1, max_length=10000)
     skill_markdown: str = Field(default="", max_length=10000)
     weight: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -55,17 +64,17 @@ class PlatformAgentUpdateRequest(StrictModel):
 
 
 def default_platform_agents() -> list[PlatformAgentConfig]:
-    """Return canonical default configurations for all 8 platform agents."""
+    """Return canonical default configurations for all 10 platform agents."""
     return [
         PlatformAgentConfig(
             agent_id="chaos_agent",
-            display_name="Scenario & Defect Injection Agent",
+            display_name="Workspace Coding & Scenario Agent",
             category="scenario",
             description=(
-                "Inspects target repositories, injects realistic non-syntax behavioral defects, "
-                "and prepares candidate incident briefs plus hidden verification suites."
+                "Builds multi-language workspaces, injects realistic non-syntax behavioral defects, "
+                "authors natural-language problem statements, and creates private hidden test suites."
             ),
-            model="gemini-2.5-flash",
+            model=MODEL_TIER_CODING,
             system_instructions=(
                 "Inspect the repository architecture and inject 1-2 realistic production defects "
                 "that compile and start cleanly. Never introduce trivial syntax errors. Ensure "
@@ -88,7 +97,7 @@ def default_platform_agents() -> list[PlatformAgentConfig]:
                 "Monitors file reads, edits, terminal commands, test runs, and manual vs. AI "
                 "authorship ratios across the candidate session trajectory."
             ),
-            model="gemini-2.5-flash",
+            model=MODEL_TIER_LITE,
             system_instructions=(
                 "Analyze the candidate's ordered workspace telemetry for scientific debugging "
                 "discipline: reading relevant files prior to editing, reproducing failures with "
@@ -111,7 +120,7 @@ def default_platform_agents() -> list[PlatformAgentConfig]:
                 "Evaluates candidate prompt quality, hypothesis articulation, context specificity, "
                 "and post-AI verification discipline."
             ),
-            model="gemini-2.5-flash",
+            model=MODEL_TIER_LITE,
             system_instructions=(
                 "Audit all candidate AI interactions and custom agent runs. Measure hypothesis-first "
                 "prompting, file/log grounding, review before applying suggestions, and whether "
@@ -127,6 +136,59 @@ def default_platform_agents() -> list[PlatformAgentConfig]:
             enabled=True,
         ),
         PlatformAgentConfig(
+            agent_id="observer_screen",
+            display_name="Screen & Integrity Observer Agent",
+            category="observer",
+            description=(
+                "Continuously observes consented screen keyframes and tab-focus telemetry to summarize "
+                "workspace activity, comprehension signals, and neutral integrity flags for organizer review."
+            ),
+            model=MODEL_TIER_LITE,
+            system_instructions=(
+                "Analyze consented screen keyframes and workspace visibility events from the candidate "
+                "assessment session. Classify focus_state accurately (ON_TASK, DOCUMENTATION, OFF_TASK, "
+                "EXTERNAL_AI_DETECTED, or IDLE), describe concrete workspace activity and comprehension "
+                "signals, and frame any integrity or focus signals neutrally and factually for human "
+                "organizer review without making accusations."
+            ),
+            skill_markdown=(
+                "# Screen & Integrity Observation Skill\n"
+                "- Classify each observation into ON_TASK, DOCUMENTATION, OFF_TASK, EXTERNAL_AI_DETECTED, or IDLE.\n"
+                "- Summarize concrete coding, debugging, terminal, or documentation activity concisely.\n"
+                "- Capture workspace comprehension signals (inspecting tests, reading tracebacks, diffing code).\n"
+                "- Frame unusual screen transitions or external tool signals neutrally for human review."
+            ),
+            weight=None,
+            enabled=True,
+        ),
+        PlatformAgentConfig(
+            agent_id="voice_interviewer",
+            display_name="Voice Viva & Code-Explanation Agent",
+            category="interviewer",
+            description=(
+                "Conducts spoken code-reading, root-cause diagnosis, system architecture, and "
+                "production-improvement interviews via multimodal audio evaluation."
+            ),
+            model=MODEL_TIER_BALANCED,
+            system_instructions=(
+                "Listen to the candidate's spoken audio response and evaluate their technical mastery "
+                "across code reading & comprehension, root-cause diagnosis clarity, system architecture "
+                "and production improvement depth, and communication clarity. Produce a faithful verbatim "
+                "transcript, 0-100 rubric scores, concrete strengths and gaps, and a targeted follow-up "
+                "question that never reveals Plane A ground truth or hidden verification tests."
+            ),
+            skill_markdown=(
+                "# Voice Viva Interviewer Rubric\n"
+                "- **Code Reading & Comprehension (25%):** Accurately explains module flow, symbols, and state.\n"
+                "- **Root-Cause Clarity (30%):** Articulates why the runtime defect occurs and how the fix prevents regressions.\n"
+                "- **Architecture & Improvements (25%):** Evaluates design trade-offs, edge cases, and scaling safeguards.\n"
+                "- **Communication Clarity (20%):** Clear, structured, technically precise verbal explanation.\n"
+                "- Never reveal hidden tests or Plane A ground-truth fixes in follow-up prompts."
+            ),
+            weight=None,
+            enabled=True,
+        ),
+        PlatformAgentConfig(
             agent_id="judge_root_cause",
             display_name="Root-Cause & Diagnostic Rigor Judge",
             category="judge",
@@ -134,7 +196,7 @@ def default_platform_agents() -> list[PlatformAgentConfig]:
                 "Scores scientific debugging workflow (Reproduce -> Isolate -> Hypothesize -> Fix) "
                 "grounded in concrete workspace trajectory citations."
             ),
-            model="gemini-2.5-flash",
+            model=MODEL_TIER_CODING,
             system_instructions=(
                 "You are Judge 1 (Root-Cause & Diagnostic Rigor). Score 0-100 based on "
                 "Reproduce -> Isolate -> Hypothesize -> Fix discipline, code comprehension before "
@@ -158,7 +220,7 @@ def default_platform_agents() -> list[PlatformAgentConfig]:
                 "Scores how effectively and critically the candidate collaborates with AI tools, "
                 "maintaining technical ownership and verification rigor."
             ),
-            model="gemini-2.5-flash",
+            model=MODEL_TIER_BALANCED,
             system_instructions=(
                 "You are Judge 2 (AI-Collaboration & Control). Score 0-100 on hypothesis-first "
                 "prompting, context specificity, oversight of AI output, and post-AI verification. "
@@ -181,7 +243,7 @@ def default_platform_agents() -> list[PlatformAgentConfig]:
                 "Scores hidden verification test outcomes, targeted precision of the fix, "
                 "minimal diff footprint, and absence of regressions."
             ),
-            model="gemini-2.5-flash",
+            model=MODEL_TIER_CODING,
             system_instructions=(
                 "You are Judge 3 (Patch Quality & Regression Safety). Score 0-100 based on "
                 "hidden verification test results, diff minimalism, targeted root-cause fixes, "
@@ -204,7 +266,7 @@ def default_platform_agents() -> list[PlatformAgentConfig]:
                 "Performs deep line-by-line review of the candidate's final git diff for strengths, "
                 "security/hygiene risks, test coverage, and architectural soundness."
             ),
-            model="gemini-2.5-flash",
+            model=MODEL_TIER_CODING,
             system_instructions=(
                 "Evaluate patch targeting, automated test coverage, code hygiene, security and "
                 "regression risks, and architectural quality across the candidate's final git diff. "
@@ -227,7 +289,7 @@ def default_platform_agents() -> list[PlatformAgentConfig]:
                 "Combines weighted judge deliberations, hidden verification gates, code-diff review, "
                 "and governance audit into the final hiring recommendation and scorecard."
             ),
-            model="gemini-2.5-flash",
+            model=MODEL_TIER_BALANCED,
             system_instructions=(
                 "Synthesize weighted judge scores and mandatory hidden verification gates into an "
                 "objective, evidence-backed executive summary and hiring recommendation. Never leak "

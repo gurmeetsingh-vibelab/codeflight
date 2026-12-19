@@ -29,6 +29,19 @@ def load_agent_history(assessment_stage_dir: Path) -> list[OrganizerAgentMessage
         return []
 
 
+def save_agent_history(
+    assessment_stage_dir: Path,
+    messages: list[OrganizerAgentMessage],
+) -> list[OrganizerAgentMessage]:
+    """Overwrite persisted organizer agent conversation history safely inside Plane A."""
+    trimmed = messages[-MAX_HISTORY_MESSAGES:]
+    path = history_file_path(assessment_stage_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = [m.model_dump(mode="json") for m in trimmed]
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return trimmed
+
+
 def append_agent_messages(
     assessment_stage_dir: Path,
     messages: list[OrganizerAgentMessage],
@@ -36,11 +49,7 @@ def append_agent_messages(
     """Append new user/assistant turns and persist safely inside Plane A."""
     existing = load_agent_history(assessment_stage_dir)
     combined = (existing + messages)[-MAX_HISTORY_MESSAGES:]
-    path = history_file_path(assessment_stage_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = [m.model_dump(mode="json") for m in combined]
-    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    return combined
+    return save_agent_history(assessment_stage_dir, combined)
 
 
 def clear_agent_history(assessment_stage_dir: Path) -> None:

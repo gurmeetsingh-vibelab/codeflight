@@ -41,6 +41,7 @@ class OrganizerAgentMessage(BaseModel):
     steps: list[AgentStepCitation] = Field(default_factory=list)
     files_changed: list[str] = Field(default_factory=list)
     scenario_updated: bool = False
+    cancelled: bool = False
     created_at: datetime = Field(default_factory=utc_now)
 
 
@@ -50,6 +51,14 @@ class OrganizerAgentChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
     mode: OrganizerAgentMode = "agent"
     model: str | None = Field(default=None, max_length=120)
+    run_id: str | None = Field(default=None, max_length=120)
+    active_editor_file: str | None = Field(default=None, max_length=512)
+
+
+class OrganizerAgentCancelRequest(BaseModel):
+    """Optional payload identifying a specific active agent run to cancel."""
+
+    run_id: str | None = Field(default=None, max_length=120)
 
 
 class OrganizerAgentChatResponse(BaseModel):
@@ -64,7 +73,10 @@ class OrganizerAgentChatResponse(BaseModel):
     diff_text: str = ""
     staged_ready: bool = True
     scenario_injected: bool = False
+    cancelled: bool = False
     ticket: dict[str, Any] | None = None
     ground_truth: dict[str, Any] | None = None
     problem_statement_md: str | None = None
+    dossier: dict[str, Any] | None = None
+    context_metrics: dict[str, Any] | None = None
     message: OrganizerAgentMessage

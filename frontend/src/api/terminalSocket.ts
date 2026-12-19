@@ -7,11 +7,13 @@ export class TerminalSocketClient {
   private retryMs = 500;
   private intentionallyClosed = false;
   private pingTimer: number | null = null;
+  private reconnectTimer: number | null = null;
 
   constructor(
     private readonly sessionId: string,
     private readonly onData: (chunk: string) => void,
-    private readonly onStatus: (status: TerminalStatus) => void
+    private readonly onStatus: (status: TerminalStatus) => void,
+    private readonly wsPath?: string
   ) {}
 
   connect(): void {
@@ -20,8 +22,15 @@ export class TerminalSocketClient {
   }
 
   private openSocket(): void {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const url = `${protocol}//${window.location.host}/ws/terminal/${this.sessionId}`;
+    const rawPath = this.wsPath ?? `/ws/terminal/${encodeURIComponent(this.sessionId)}`;
+    const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+    const url = `${protocol}//${window.location.host}${normalizedPath}`;
     this.onStatus(this.retryMs === 500 ? "connecting" : "reconnecting");
 
     const ws = new WebSocket(url);
@@ -48,14 +57,14 @@ export class TerminalSocketClient {
       }
     };
 
-    ws.onclose = () => {
-      if (this.pingTimer) {
+    ws.onclose = (evt) => {
+      if (this.pingTimer !== null) {
         window.clearInterval(this.pingTimer);
         this.pingTimer = null;
       }
-      if (!this.intentionallyClosed) {
+      if (!this.intentionallyClosed && evt.code !== 4004 && evt.code !== 4404) {
         this.onStatus("reconnecting");
-        window.setTimeout(() => this.openSocket(), this.retryMs);
+        this.reconnectTimer = window.setTimeout(() => this.openSocket(), this.retryMs);
         this.retryMs = Math.min(this.retryMs * 2, 8000);
       } else {
         this.onStatus("closed");
@@ -77,6 +86,14 @@ export class TerminalSocketClient {
 
   close(): void {
     this.intentionallyClosed = true;
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.ws?.close();
   }
 }

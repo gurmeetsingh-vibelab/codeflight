@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import aiosqlite
@@ -15,6 +16,7 @@ from app.schemas import (
     TrajectoryEvent,
     default_platform_agents,
 )
+from app.schemas.common import utc_now
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -53,6 +55,13 @@ CREATE TABLE IF NOT EXISTS platform_agent_configs (
     agent_id TEXT PRIMARY KEY,
     updated_at TEXT NOT NULL,
     payload_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS organizer_workspace_state (
+    assessment_id TEXT PRIMARY KEY,
+    memory_json TEXT,
+    history_json TEXT,
+    updated_at TEXT NOT NULL
 );
 """
 
@@ -250,8 +259,13 @@ class LocalSqliteRepository:
                 "DELETE FROM assessments WHERE assessment_id = ?",
                 (assessment_id,),
             )
+            existed = cursor.rowcount > 0
+            await db.execute(
+                "DELETE FROM organizer_workspace_state WHERE assessment_id = ?",
+                (assessment_id,),
+            )
             await db.commit()
-            return cursor.rowcount > 0
+            return existed
 
     async def list_agent_configs(self) -> list[PlatformAgentConfig]:
         defaults = default_platform_agents()
@@ -262,6 +276,19 @@ class LocalSqliteRepository:
             for row in rows:
                 cfg = PlatformAgentConfig.model_validate_json(row[0])
                 overrides[cfg.agent_id] = cfg
+            missing = [default for default in defaults if default.agent_id not in overrides]
+            if missing:
+                await db.executemany(
+                    """
+                    INSERT OR IGNORE INTO platform_agent_configs (agent_id, updated_at, payload_json)
+                    VALUES (?, ?, ?)
+                    """,
+                    [
+                        (cfg.agent_id, cfg.updated_at.isoformat(), cfg.model_dump_json())
+                        for cfg in missing
+                    ],
+                )
+                await db.commit()
         return [overrides.get(default.agent_id, default) for default in defaults]
 
     async def save_agent_config(self, config: PlatformAgentConfig) -> None:
@@ -283,3 +310,67 @@ class LocalSqliteRepository:
             await db.execute("DELETE FROM platform_agent_configs")
             await db.commit()
         return default_platform_agents()
+
+    async def save_organizer_memory(
+        self, assessment_id: str, payload: dict[str, object]
+    ) -> None:
+        now = utc_now().isoformat()
+        serialized = json.dumps(payload)
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                """
+                INSERT INTO organizer_workspace_state
+                    (assessment_id, memory_json, history_json, updated_at)
+                VALUES (?, ?, NULL, ?)
+                ON CONFLICT(assessment_id) DO UPDATE SET
+                    memory_json = excluded.memory_json,
+                    updated_at = excluded.updated_at
+                """,
+                (assessment_id, serialized, now),
+            )
+            await db.commit()
+
+    async def get_organizer_memory(self, assessment_id: str) -> dict[str, object] | None:
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                "SELECT memory_json FROM organizer_workspace_state WHERE assessment_id = ?",
+                (assessment_id,),
+            )
+            row = await cursor.fetchone()
+            if not row or row[0] is None:
+                return None
+            parsed = json.loads(row[0])
+            return parsed if isinstance(parsed, dict) else None
+
+    async def save_organizer_history(
+        self, assessment_id: str, messages: list[dict[str, object]]
+    ) -> None:
+        now = utc_now().isoformat()
+        serialized = json.dumps(messages)
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                """
+                INSERT INTO organizer_workspace_state
+                    (assessment_id, memory_json, history_json, updated_at)
+                VALUES (?, NULL, ?, ?)
+                ON CONFLICT(assessment_id) DO UPDATE SET
+                    history_json = excluded.history_json,
+                    updated_at = excluded.updated_at
+                """,
+                (assessment_id, serialized, now),
+            )
+            await db.commit()
+
+    async def get_organizer_history(
+        self, assessment_id: str
+    ) -> list[dict[str, object]] | None:
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                "SELECT history_json FROM organizer_workspace_state WHERE assessment_id = ?",
+                (assessment_id,),
+            )
+            row = await cursor.fetchone()
+            if not row or row[0] is None:
+                return None
+            parsed = json.loads(row[0])
+            return parsed if isinstance(parsed, list) else None

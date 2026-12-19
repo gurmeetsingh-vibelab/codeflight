@@ -36,22 +36,26 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     procps \
     && rm -rf /var/lib/apt/lists/*
 
-# Separate OS users & directories enforcing strict Two-Plane isolation (non-root runtime)
-RUN useradd --create-home --shell /bin/bash control \
-    && useradd --create-home --shell /bin/bash sandbox \
+# Separate OS identity & strict kernel-enforced Two-Plane isolation for Cloud Run Gen2:
+# - Plane A (FastAPI control plane, `/var/bugforge/control`, `/app/backend`) is `0700 root:root`.
+# - Plane B candidate PTYs, Agent Flow runs, and Hidden Verifier subprocesses drop privileges
+#   downward via `setgid`/`setuid` to the unprivileged `sandbox` user (UID 1001) with POSIX rlimits.
+# - Cloud Run Gen2 enforces gVisor microVM isolation + `no_new_privs` (so `sandbox` cannot read
+#   `/var/bugforge/control`, `/app/backend`, `/proc/1/environ`, cannot `ls /var/bugforge/workspaces`
+#   (`0711`), and can never escalate back up).
+RUN useradd --uid 1001 --create-home --shell /bin/bash sandbox \
     && mkdir -p /var/bugforge/control /var/bugforge/workspaces /app \
-    && chown -R control:control /var/bugforge/control /app \
     && chmod 700 /var/bugforge/control \
-    && chown -R control:sandbox /var/bugforge/workspaces \
-    && chmod 770 /var/bugforge/workspaces
+    && chmod 711 /var/bugforge/workspaces
 
 WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
-COPY --chown=control:control backend/ ./backend/
+COPY backend/ ./backend/
 # Copy all 7 starter role tracks (sde, devops, security, qa, mlops, aiops, greenfield)
-COPY --chown=control:control templates/ ./templates/
+COPY templates/ ./templates/
 
-USER control
+RUN chmod 700 /app/backend \
+    && chmod 755 /app /app/templates
 
 EXPOSE 8080
 

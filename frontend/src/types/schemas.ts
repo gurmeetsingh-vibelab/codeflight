@@ -2,12 +2,20 @@ import { z } from "zod";
 
 export const RoleTrackSchema = z.enum([
   "sde",
+  "frontend",
+  "fullstack",
+  "data_engineering",
   "devops",
   "security",
   "qa",
   "mlops",
   "aiops",
-  "greenfield"
+  "greenfield",
+  "cs_foundations",
+  "dsa_algorithms",
+  "systems_os",
+  "dbms_sql",
+  "software_capstone"
 ]);
 export type RoleTrack = z.infer<typeof RoleTrackSchema>;
 
@@ -25,12 +33,35 @@ export type RepoSourceType = z.infer<typeof RepoSourceTypeSchema>;
 
 export const TaskTypeSchema = z.enum([
   "BUG_FIX",
+  "PERFORMANCE_OPTIMIZATION",
+  "SECURITY_AUDIT",
+  "PIPELINE_FLOW_BUG",
   "FEATURE_IMPROVEMENT",
   "ARCHITECTURE_DESIGN",
   "NEW_PROJECT",
-  "PIPELINE_FLOW_BUG"
+  "TEST_ENGINEERING",
+  "CODE_COMPREHENSION",
+  "ALGORITHMIC_SYSTEMS"
 ]);
 export type TaskType = z.infer<typeof TaskTypeSchema>;
+
+export const DifficultyLevelSchema = z.enum([
+  "academic_foundations",
+  "academic_core",
+  "academic_upper",
+  "academic_capstone",
+  "junior",
+  "mid",
+  "senior",
+  "staff"
+]);
+export type DifficultyLevel = z.infer<typeof DifficultyLevelSchema>;
+
+export const EvaluationContextSchema = z.enum(["UNIVERSITY_EXAM", "INDUSTRY_HIRING"]);
+export type EvaluationContext = z.infer<typeof EvaluationContextSchema>;
+
+export const VoiceVivaDepthSchema = z.enum(["CONCISE", "STANDARD", "DEEP_DIVE"]);
+export type VoiceVivaDepth = z.infer<typeof VoiceVivaDepthSchema>;
 
 export const SessionConfigSchema = z.object({
   session_id: z.string(),
@@ -38,7 +69,7 @@ export const SessionConfigSchema = z.object({
   mode: OperatingModeSchema,
   repo_source_type: RepoSourceTypeSchema,
   repo_source_ref: z.string(),
-  difficulty: z.enum(["junior", "mid", "senior", "staff"]),
+  difficulty: DifficultyLevelSchema,
   time_limit_minutes: z.number().nullable(),
   ai_harness_enabled: z.boolean(),
   sandbox_gemini_api_enabled: z.boolean().optional().default(true),
@@ -52,6 +83,13 @@ export const SessionConfigSchema = z.object({
   candidate_api_key: z.string().nullable().optional(),
   ai_prompt_budget: z.number().nullable(),
   ai_token_budget: z.number().nullable(),
+  screen_observer_enabled: z.boolean().optional(),
+  screen_capture_interval_seconds: z.number().optional(),
+  voice_viva_enabled: z.boolean().optional(),
+  voice_viva_questions: z.array(z.string()).optional(),
+  voice_viva_depth: VoiceVivaDepthSchema.optional(),
+  voice_viva_max_followups: z.number().optional(),
+  scoring_rubric: z.record(z.unknown()).nullable().optional(),
   task_type: TaskTypeSchema.optional(),
   status: z.string(),
   created_at: z.string(),
@@ -186,6 +224,20 @@ export const GovernanceAuditSchema = z.object({
 });
 export type GovernanceAudit = z.infer<typeof GovernanceAuditSchema>;
 
+export const ScoringBreakdownSchema = z.object({
+  preset_id: z.string(),
+  calibration_label: z.string(),
+  evaluation_context: EvaluationContextSchema,
+  applied_weights: z.record(z.number()),
+  pass_threshold: z.number(),
+  require_must_pass_tests: z.boolean(),
+  academic_band: z.string().nullable().optional(),
+  voice_viva_score: z.number().nullable().optional(),
+  voice_viva_blended: z.boolean(),
+  role_focus_notes: z.array(z.string()).default([])
+});
+export type ScoringBreakdown = z.infer<typeof ScoringBreakdownSchema>;
+
 export const JuryVerdictSchema = z.object({
   verdict_id: z.string(),
   session_id: z.string(),
@@ -200,6 +252,7 @@ export const JuryVerdictSchema = z.object({
   ai_collaboration_profile: z.string(),
   code_diff_review: CodeDiffReviewSchema.nullable().optional(),
   governance_audit: GovernanceAuditSchema.nullable().optional(),
+  scoring_breakdown: ScoringBreakdownSchema.nullable().optional(),
   prep_debrief: z
     .object({
       ground_truth: z.object({
@@ -218,6 +271,7 @@ export type JuryVerdict = z.infer<typeof JuryVerdictSchema>;
 export const PlatformAgentCategorySchema = z.enum([
   "scenario",
   "observer",
+  "interviewer",
   "judge",
   "reviewer",
   "synthesizer"
@@ -235,3 +289,61 @@ export const PlatformAgentConfigSchema = z.object({
   enabled: z.boolean().default(true),
   updated_at: z.string()
 });
+
+export const ScreenObserveResponseSchema = z.object({
+  recorded: z.boolean(),
+  observation_id: z.string(),
+  captured_at: z.string(),
+  has_frame_image: z.boolean()
+});
+export type ScreenObserveResponse = z.infer<typeof ScreenObserveResponseSchema>;
+
+export const CandidateVoiceQuestionSchema = z.object({
+  index: z.number(),
+  category: z.string(),
+  question: z.string(),
+  answered: z.boolean(),
+  followups_used: z.number().optional(),
+  followups_remaining: z.number().optional()
+});
+export type CandidateVoiceQuestion = z.infer<typeof CandidateVoiceQuestionSchema>;
+
+export const CandidateVoiceResponseItemSchema = z.object({
+  response_id: z.string(),
+  question_index: z.number(),
+  question_text: z.string(),
+  transcript: z.string(),
+  duration_seconds: z.number(),
+  has_audio: z.boolean(),
+  ai_follow_up_question: z.string(),
+  submitted_at: z.string(),
+  is_follow_up: z.boolean().optional(),
+  followup_number: z.number().optional(),
+  follow_up_limit_reached: z.boolean().optional()
+});
+export type CandidateVoiceResponseItem = z.infer<typeof CandidateVoiceResponseItemSchema>;
+
+export const CandidateVoiceQuestionsPayloadSchema = z.object({
+  enabled: z.boolean(),
+  voice_viva_depth: VoiceVivaDepthSchema.optional(),
+  voice_viva_max_followups: z.number().optional(),
+  questions: z.array(CandidateVoiceQuestionSchema),
+  responses: z.array(CandidateVoiceResponseItemSchema)
+});
+export type CandidateVoiceQuestionsPayload = z.infer<typeof CandidateVoiceQuestionsPayloadSchema>;
+
+export const CandidateVoiceSubmitResponseSchema = z.object({
+  response_id: z.string(),
+  question_index: z.number(),
+  transcript: z.string(),
+  has_audio: z.boolean(),
+  duration_seconds: z.number(),
+  ai_follow_up_question: z.string(),
+  answered_count: z.number(),
+  total_questions: z.number(),
+  is_follow_up: z.boolean().optional(),
+  followup_number: z.number().optional(),
+  follow_up_limit_reached: z.boolean().optional(),
+  followups_remaining: z.number().optional()
+});
+export type CandidateVoiceSubmitResponse = z.infer<typeof CandidateVoiceSubmitResponseSchema>;

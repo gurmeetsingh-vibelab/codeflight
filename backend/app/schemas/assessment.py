@@ -17,6 +17,7 @@ from app.schemas.common import (
     new_uuid,
     utc_now,
 )
+from app.schemas.scoring import ScoringRubricConfig, VoiceVivaDepth
 from app.schemas.session import GITHUB_URL_PATTERN
 
 AssessmentStatus = Literal["ACTIVE", "STOPPED"]
@@ -52,10 +53,20 @@ class AssessmentCreateRequest(StrictModel):
     candidate_gemini_model: str = Field(default="gemini-2.5-flash", max_length=128)
     candidate_api_key: str | None = Field(default=None, max_length=256)
     allow_direct_coding_agent: bool = False
+    screen_observer_enabled: bool = False
+    screen_capture_interval_seconds: int = Field(default=30, ge=10, le=120)
+    voice_viva_enabled: bool = False
+    voice_viva_questions: list[str] = Field(default_factory=list)
+    voice_viva_depth: VoiceVivaDepth = "STANDARD"
+    voice_viva_max_followups: int = Field(default=1, ge=0, le=3)
+    scoring_rubric: ScoringRubricConfig | None = None
 
     @model_validator(mode="after")
     def validate_source(self) -> AssessmentCreateRequest:
         self.candidate_gemini_model = self.candidate_gemini_model.strip() or "gemini-2.5-flash"
+        self.voice_viva_questions = [
+            q.strip() for q in self.voice_viva_questions if q and q.strip()
+        ]
         if self.candidate_api_key is not None:
             cleaned_key = self.candidate_api_key.strip()
             self.candidate_api_key = cleaned_key or None
@@ -103,6 +114,13 @@ class AssessmentConfig(StrictModel):
     candidate_gemini_model: str = Field(default="gemini-2.5-flash", max_length=128)
     candidate_api_key: str | None = Field(default=None, max_length=256)
     allow_direct_coding_agent: bool = False
+    screen_observer_enabled: bool = False
+    screen_capture_interval_seconds: int = Field(default=30, ge=10, le=120)
+    voice_viva_enabled: bool = False
+    voice_viva_questions: list[str] = Field(default_factory=list)
+    voice_viva_depth: VoiceVivaDepth = "STANDARD"
+    voice_viva_max_followups: int = Field(default=1, ge=0, le=3)
+    scoring_rubric: ScoringRubricConfig | None = None
     status: AssessmentStatus = "ACTIVE"
     staged_ready: bool = False
     scenario_injected: bool = False
@@ -111,6 +129,9 @@ class AssessmentConfig(StrictModel):
     @model_validator(mode="after")
     def normalize_empty_project_ref(self) -> AssessmentConfig:
         self.candidate_gemini_model = self.candidate_gemini_model.strip() or "gemini-2.5-flash"
+        self.voice_viva_questions = [
+            q.strip() for q in self.voice_viva_questions if q and q.strip()
+        ]
         if self.candidate_api_key is not None:
             cleaned_key = self.candidate_api_key.strip()
             self.candidate_api_key = cleaned_key or None
@@ -140,6 +161,13 @@ class AssessmentUpdateRequest(StrictModel):
     candidate_api_key: str | None = Field(default=None, max_length=256)
     ai_prompt_budget: int | None = Field(default=None, ge=1, le=200)
     ai_harness_enabled: bool | None = None
+    screen_observer_enabled: bool | None = None
+    screen_capture_interval_seconds: int | None = Field(default=None, ge=10, le=120)
+    voice_viva_enabled: bool | None = None
+    voice_viva_questions: list[str] | None = None
+    voice_viva_depth: VoiceVivaDepth | None = None
+    voice_viva_max_followups: int | None = Field(default=None, ge=0, le=3)
+    scoring_rubric: ScoringRubricConfig | None = None
 
 
 class AssessmentRestartRequest(StrictModel):

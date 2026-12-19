@@ -143,3 +143,81 @@ def test_prep_mode_allows_hints_observer_log_and_post_submit_ground_truth(tmp_pa
         gt = client.get(f"/api/v1/sessions/{session_id}/ground-truth")
         assert gt.status_code == 200
         assert gt.json()["role_track"] == "devops"
+
+        # Completed session MUST reject further file edits with 410 Gone
+        post_submit_edit = client.put(
+            f"/api/v1/sessions/{session_id}/files/content",
+            json={"path": "README.md", "content": "post-submit tampering"},
+        )
+        assert post_submit_edit.status_code == 410
+
+
+def test_hardened_path_jail_blocks_nested_dotgit_and_pty_rejects_raw_aiza_key(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Verify nested .git traversal fails closed, raw AIza keys never enter PTY, and subprocess env is scrubbed."""
+    from app.adk.hidden_verifier import _copy_workspace_without_escaping_symlinks
+    from app.terminal.env_scrubber import build_safe_subprocess_env
+
+    # 1. PTY env scrubber MUST refuse raw AIza... keys (defense-in-depth)
+    raw_key_env = build_scrubbed_pty_env(
+        tmp_path / "repo",
+        "sess-raw-key",
+        candidate_api_key="AIzaSy-RAW-ORGANIZER-SECRET-KEY",
+    )
+    assert "CANDIDATE_GEMINI_API_KEY" not in raw_key_env
+
+    # 2. Safe subprocess env (used by Organizer workspace test runner) strips Plane A secrets
+    monkeypatch.setenv("GEMINI_API_KEY", "plane-a-gemini-secret")
+    monkeypatch.setenv("GOOGLE_API_KEY", "plane-a-google-secret")
+    monkeypatch.setenv("ANTIGRAVITY_API_KEY", "plane-a-agy-secret")
+    safe_env = build_safe_subprocess_env(tmp_path / "repo")
+    assert "GEMINI_API_KEY" not in safe_env
+    assert "GOOGLE_API_KEY" not in safe_env
+    assert "ANTIGRAVITY_API_KEY" not in safe_env
+
+    # 3. Path jail blocks nested/relative .git bypasses (`sub/../.git/config`, `./.git/hooks/pre-commit`)
+    with _make_client(tmp_path) as client:
+        created = client.post(
+            "/api/v1/sessions",
+            json={
+                "role_track": "sde",
+                "mode": "EVAL_MODE",
+                "repo_source_type": "TEMPLATE",
+                "repo_source_ref": "sde",
+            },
+        )
+        assert created.status_code == 201
+        sid = created.json()["session"]["session_id"]
+
+        for bypass_path in (
+            "fulfillment/../.git/config",
+            "./.git/config",
+            "a/b/../../.git/hooks/pre-commit",
+        ):
+            r_get = client.get(f"/api/v1/sessions/{sid}/files/content", params={"path": bypass_path})
+            assert r_get.status_code == 403, f"Expected 403 reading {bypass_path!r}, got {r_get.status_code}"
+            r_put = client.put(
+                f"/api/v1/sessions/{sid}/files/content",
+                json={"path": bypass_path, "content": "pwned"},
+            )
+            assert r_put.status_code == 403, f"Expected 403 writing {bypass_path!r}, got {r_put.status_code}"
+
+    # 4. Hidden verifier workspace copy skips escaping symlinks pointing outside workspace
+    src = tmp_path / "cand_repo"
+    dst = tmp_path / "staged_repo"
+    secret = tmp_path / "plane_a_secret.txt"
+    src.mkdir()
+    (src / "ok.py").write_text("x = 1\n", encoding="utf-8")
+    secret.write_text("TOP_SECRET_GROUND_TRUTH", encoding="utf-8")
+    link_path = src / "escape.txt"
+    try:
+        link_path.symlink_to(secret)
+        created_symlink = True
+    except OSError:
+        created_symlink = False
+
+    _copy_workspace_without_escaping_symlinks(src, dst)
+    assert (dst / "ok.py").is_file()
+    if created_symlink:
+        assert not (dst / "escape.txt").exists()

@@ -18,6 +18,10 @@ from pathlib import Path
 
 from app.logging_utils import get_logger
 from app.terminal.env_scrubber import build_scrubbed_pty_env
+from app.terminal.sandbox_posix import (
+    posix_subprocess_sandbox_kwargs,
+    prepare_sandbox_dir,
+)
 
 logger = get_logger("terminal.pty_manager", plane="PLANE_B")
 
@@ -232,15 +236,29 @@ class SessionTerminal:
             read_fd: int
             if self._use_posix_pty:
                 import pty  # POSIX only
+                import tempfile
+
+                # Ensure candidate workspace & isolated per-session tmux socket dir belong to `sandbox`
+                session_root = self.workspace_repo.parent
+                prepare_sandbox_dir(session_root, mode=0o700)
+                tmux_session = f"bf_{self.session_id.replace('-', '')[:16]}"
+                tmux_tmp = Path(tempfile.gettempdir()) / f"bf_tmux_{tmux_session}"
+                tmux_tmp.mkdir(parents=True, exist_ok=True)
+                prepare_sandbox_dir(tmux_tmp, mode=0o700)
+                env["TMUX_TMPDIR"] = str(tmux_tmp)
 
                 master_fd, slave_fd = pty.openpty()
                 tmux_bin = shutil.which("tmux")
-                tmux_session = f"bf_{self.session_id.replace('-', '')[:16]}"
+                # Dedicated per-session tmux server (-L) + no user config (-f /dev/null)
+                # prevents cross-session env/socket leakage between concurrent candidates.
                 cmd = (
-                    [tmux_bin, "new-session", "-A", "-s", tmux_session]
+                    [tmux_bin, "-L", tmux_session, "-f", "/dev/null", "new-session", "-A", "-s", tmux_session]
                     if tmux_bin
-                    else ["/bin/bash"]
+                    else ["/bin/bash", "--noprofile", "--norc"]
                 )
+                sandbox_kwargs = posix_subprocess_sandbox_kwargs()
+                self._tmux_socket = tmux_session if tmux_bin else None
+                self._tmux_tmp_dir = tmux_tmp
                 self._posix_proc = await asyncio.create_subprocess_exec(
                     *cmd,
                     stdin=slave_fd,
@@ -248,6 +266,7 @@ class SessionTerminal:
                     stderr=slave_fd,
                     cwd=str(self.workspace_repo),
                     env=env,
+                    **sandbox_kwargs,
                 )
                 os.close(slave_fd)
                 self._master_fd = master_fd
@@ -329,6 +348,31 @@ class SessionTerminal:
         if self._posix_proc and self._posix_proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
                 self._posix_proc.terminate()
+        tmux_socket = getattr(self, "_tmux_socket", None)
+        tmux_tmp_dir = getattr(self, "_tmux_tmp_dir", None)
+        if self._use_posix_pty and tmux_socket:
+            tmux_bin = shutil.which("tmux")
+            if tmux_bin:
+                kill_env = {"PATH": os.environ.get("PATH", "")}
+                if tmux_tmp_dir is not None:
+                    kill_env["TMUX_TMPDIR"] = str(tmux_tmp_dir)
+                sandbox_kwargs = posix_subprocess_sandbox_kwargs()
+                sandbox_kwargs.pop("preexec_fn", None)
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    await asyncio.to_thread(
+                        subprocess.run,
+                        [tmux_bin, "-L", tmux_socket, "kill-server"],
+                        env=kill_env,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=3,
+                        check=False,
+                        **sandbox_kwargs,
+                    )
+            if tmux_tmp_dir is not None:
+                with contextlib.suppress(OSError):
+                    shutil.rmtree(tmux_tmp_dir, ignore_errors=True)
+            self._tmux_socket = None
         if self._win_proc is not None:
             if self._win_proc.poll() is None:
                 with contextlib.suppress(OSError):

@@ -15,6 +15,8 @@ EXPECTED_AGENT_IDS = {
     "chaos_agent",
     "observer_execution",
     "observer_ai_collab",
+    "observer_screen",
+    "voice_interviewer",
     "judge_root_cause",
     "judge_ai_collab",
     "judge_patch_quality",
@@ -39,11 +41,11 @@ def test_organizer_platform_agents_list_update_persist_and_reset(tmp_path: Path)
     settings = _make_settings(tmp_path)
 
     with TestClient(create_app(settings)) as client:
-        # 1. GET /api/v1/organizer/agents returns all 8 default platform agents
+        # 1. GET /api/v1/organizer/agents returns all 10 default platform agents
         res = client.get("/api/v1/organizer/agents")
         assert res.status_code == 200
         agents = res.json()["agents"]
-        assert len(agents) == 8
+        assert len(agents) == 10
         assert {a["agent_id"] for a in agents} == EXPECTED_AGENT_IDS
 
         default_j1 = next(a for a in agents if a["agent_id"] == "judge_root_cause")
@@ -105,7 +107,7 @@ def test_organizer_platform_agents_list_update_persist_and_reset(tmp_path: Path)
         reset = client.post("/api/v1/organizer/agents/reset")
         assert reset.status_code == 200
         reset_agents = reset.json()["agents"]
-        assert len(reset_agents) == 8
+        assert len(reset_agents) == 10
         reset_j1 = next(a for a in reset_agents if a["agent_id"] == "judge_root_cause")
         assert reset_j1["model"] == default_model
         assert reset_j1["system_instructions"] == default_instructions

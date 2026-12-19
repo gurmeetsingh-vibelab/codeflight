@@ -19,37 +19,38 @@ import {
 } from "lucide-react";
 import {
   createAssessment,
+  getSupportedLanguages,
   initAssessmentStage,
   PreparedUploadFile,
   prepareProjectUploadFiles,
+  SupportedLanguageInfo,
   uploadAssessmentStage
 } from "../../api/organizerApi";
-import { AssessmentItem, TaskType } from "../../types/organizer";
-import { RepoSourceType, RoleTrack } from "../../types/schemas";
+import {
+  AssessmentItem,
+  ScoringRubricConfig,
+  TaskType,
+  VoiceVivaDepth
+} from "../../types/organizer";
+import { DifficultyLevel, RepoSourceType, RoleTrack } from "../../types/schemas";
+import {
+  DIFFICULTY_LEVEL_OPTIONS,
+  ROLE_TRACK_OPTIONS,
+  TASK_TYPE_OPTIONS
+} from "../../data/assessmentCatalog";
+import { BriefLibraryTab, BriefTemplateLibraryModal } from "./BriefTemplateLibraryModal";
+import {
+  buildDefaultScoringRubric,
+  ScoringRubricConfigPanel
+} from "./ScoringRubricConfigPanel";
 import { TemplateLibraryModal, TemplateLibraryTab } from "./TemplateLibraryModal";
+import { VivaQuestionConfig } from "./VivaQuestionConfig";
 
 interface Props {
   onCreated: (assessment: AssessmentItem) => void;
   onPreviewCandidate?: (inviteCode: string) => void;
+  onOpenScoringGuidelines?: () => void;
 }
-
-const ROLE_TRACK_OPTIONS: Array<{ id: RoleTrack; label: string; hint: string }> = [
-  { id: "sde", label: "SDE", hint: "Backend & Systems" },
-  { id: "devops", label: "DevOps / SRE", hint: "Infra & Reliability" },
-  { id: "security", label: "AppSec", hint: "Security & Auth" },
-  { id: "qa", label: "QA", hint: "Test & Quality" },
-  { id: "mlops", label: "MLOps", hint: "ML Pipelines" },
-  { id: "aiops", label: "AIOps", hint: "Alert & Triage" },
-  { id: "greenfield", label: "Greenfield", hint: "New Project" }
-];
-
-const TASK_TYPE_OPTIONS: Array<{ id: TaskType; label: string }> = [
-  { id: "BUG_FIX", label: "Bug Fix — Production Defect Investigation" },
-  { id: "FEATURE_IMPROVEMENT", label: "Feature Improvement — Code & Capability Extension" },
-  { id: "ARCHITECTURE_DESIGN", label: "Architecture Design — Refactor & System Design" },
-  { id: "NEW_PROJECT", label: "New Project from Scratch — Greenfield Build" },
-  { id: "PIPELINE_FLOW_BUG", label: "Pipeline / Flow Failure — ML, Alert & Data Flows" }
-];
 
 type SelectableRepoSource = "GITHUB_URL" | "UPLOADED_FOLDER" | "EMPTY_PROJECT";
 
@@ -79,16 +80,27 @@ const REPO_SOURCE_CARDS: Array<{
   }
 ];
 
-const MODEL_SUGGESTIONS = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"];
+const MODEL_SUGGESTIONS = [
+  "gemini-3.5-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-3.8-flash",
+  "gemini-4-neon"
+];
 
-export const CreateAssessmentForm: React.FC<Props> = ({ onCreated }) => {
+export const CreateAssessmentForm: React.FC<Props> = ({
+  onCreated,
+  onOpenScoringGuidelines
+}) => {
   const [title, setTitle] = useState("Senior Backend Concurrency & Cache Investigation");
   const [orgName, setOrgName] = useState("Acme Engineering");
+  const [trackGroup, setTrackGroup] = useState<"industry" | "university">("industry");
   const [roleTrack, setRoleTrack] = useState<RoleTrack>("sde");
+  const [difficulty, setDifficulty] = useState<DifficultyLevel>("senior");
   const [taskType, setTaskType] = useState<TaskType>("BUG_FIX");
   const [sourceType, setSourceType] = useState<SelectableRepoSource>("GITHUB_URL");
   const [repoRef, setRepoRef] = useState("");
   const [timeLimit, setTimeLimit] = useState(60);
+  const [promptBudgetEnabled, setPromptBudgetEnabled] = useState(true);
   const [promptBudget, setPromptBudget] = useState(15);
 
   // Upload Project Folder / .zip state
@@ -100,7 +112,7 @@ export const CreateAssessmentForm: React.FC<Props> = ({ onCreated }) => {
 
   // Candidate AI & API Provisioning
   const [aiHarnessEnabled, setAiHarnessEnabled] = useState(true);
-  const [geminiModel, setGeminiModel] = useState("gemini-2.5-flash");
+  const [geminiModel, setGeminiModel] = useState("gemini-3.5-flash");
   const [chatInstructions, setChatInstructions] = useState(
     "Guide the candidate with targeted questions and conceptual explanations. Do not paste complete drop-in solutions."
   );
@@ -115,6 +127,44 @@ export const CreateAssessmentForm: React.FC<Props> = ({ onCreated }) => {
   // Assessment Content (Markdown)
   const [problemStatementMd, setProblemStatementMd] = useState("");
   const [assessmentGuidelinesMd, setAssessmentGuidelinesMd] = useState("");
+  const [briefLibraryOpen, setBriefLibraryOpen] = useState(false);
+  const [briefLibraryTab, setBriefLibraryTab] = useState<BriefLibraryTab>("problems");
+  const [appliedBriefBanner, setAppliedBriefBanner] = useState<string | null>(null);
+  const [supportedLanguages, setSupportedLanguages] = useState<SupportedLanguageInfo[]>([]);
+
+  // Live Observation & Voice Viva
+  const [screenObserverEnabled, setScreenObserverEnabled] = useState(false);
+  const [screenCaptureIntervalSeconds, setScreenCaptureIntervalSeconds] = useState(30);
+  const [voiceVivaEnabled, setVoiceVivaEnabled] = useState(false);
+  const [voiceVivaQuestions, setVoiceVivaQuestions] = useState<string[]>([]);
+  const [voiceVivaDepth, setVoiceVivaDepth] = useState<VoiceVivaDepth>("STANDARD");
+  const [voiceVivaMaxFollowups, setVoiceVivaMaxFollowups] = useState<number>(1);
+
+  // Scoring Profile & Weightages (auto-calibrated by level & role unless customized)
+  const [scoringRubric, setScoringRubric] = useState<ScoringRubricConfig>(() =>
+    buildDefaultScoringRubric("senior", "sde", {
+      voiceVivaEnabled: false,
+      aiHarnessEnabled: true
+    })
+  );
+  const [scoringCustomized, setScoringCustomized] = useState(false);
+
+  useEffect(() => {
+    if (!scoringCustomized) {
+      setScoringRubric(
+        buildDefaultScoringRubric(difficulty, roleTrack, {
+          voiceVivaEnabled,
+          aiHarnessEnabled
+        })
+      );
+    }
+  }, [difficulty, roleTrack, voiceVivaEnabled, aiHarnessEnabled, scoringCustomized]);
+
+  useEffect(() => {
+    getSupportedLanguages()
+      .then((res) => setSupportedLanguages(res.languages ?? []))
+      .catch(() => setSupportedLanguages([]));
+  }, []);
 
   const [loading, setLoading] = useState(false);
   const [stageStatus, setStageStatus] = useState<string | null>(null);
@@ -132,10 +182,31 @@ export const CreateAssessmentForm: React.FC<Props> = ({ onCreated }) => {
 
   const handleTrackChange = (next: RoleTrack) => {
     setRoleTrack(next);
-    if (next === "greenfield") {
+    if (next === "greenfield" || next === "software_capstone") {
       setTaskType("NEW_PROJECT");
-    } else if (next === "mlops" || next === "aiops") {
+    } else if (next === "mlops" || next === "aiops" || next === "data_engineering") {
       setTaskType("PIPELINE_FLOW_BUG");
+    } else if (next === "security") {
+      setTaskType("SECURITY_AUDIT");
+    } else if (next === "qa") {
+      setTaskType("TEST_ENGINEERING");
+    } else if (next === "cs_foundations") {
+      setTaskType("CODE_COMPREHENSION");
+    } else if (next === "dsa_algorithms") {
+      setTaskType("ALGORITHMIC_SYSTEMS");
+    }
+  };
+
+  const handleTrackGroupChange = (group: "industry" | "university") => {
+    setTrackGroup(group);
+    const firstInGroup = ROLE_TRACK_OPTIONS.find((t) => t.group === group);
+    if (firstInGroup) {
+      handleTrackChange(firstInGroup.id);
+    }
+    if (group === "university" && !difficulty.startsWith("academic_")) {
+      setDifficulty("academic_core");
+    } else if (group === "industry" && difficulty.startsWith("academic_")) {
+      setDifficulty("senior");
     }
   };
 
@@ -211,6 +282,18 @@ export const CreateAssessmentForm: React.FC<Props> = ({ onCreated }) => {
       return;
     }
 
+    const totalRubricWeight =
+      scoringRubric.weight_patch_and_tests +
+      scoringRubric.weight_root_cause +
+      scoringRubric.weight_ai_collab +
+      (scoringRubric.voice_viva_separate_score ? 0 : scoringRubric.weight_voice_viva);
+    if (totalRubricWeight <= 0) {
+      setError(
+        "Scoring rubric weights cannot all be 0%. Click 'Normalize to 100%' or 'Apply Recommended Preset' before creating."
+      );
+      return;
+    }
+
     setLoading(true);
     setStageStatus("Creating assessment record...");
 
@@ -227,6 +310,7 @@ export const CreateAssessmentForm: React.FC<Props> = ({ onCreated }) => {
         organization_name: orgName.trim(),
         role_track: roleTrack,
         task_type: taskType,
+        difficulty,
         repo_source_type: sourceType as RepoSourceType,
         repo_source_ref: ref,
         time_limit_minutes: timeLimit,
@@ -235,13 +319,21 @@ export const CreateAssessmentForm: React.FC<Props> = ({ onCreated }) => {
         candidate_chat_instructions: chatInstructions.trim(),
         candidate_chat_skill_md: chatSkillMd.trim(),
         candidate_chat_skills: [],
-        candidate_gemini_model: geminiModel.trim() || "gemini-2.5-flash",
+        candidate_gemini_model: geminiModel.trim() || "gemini-3.5-flash",
         candidate_api_key: candidateApiKey.trim() || null,
         allow_direct_coding_agent: false,
-        ai_prompt_budget: promptBudget,
+        ai_prompt_budget:
+          promptBudgetEnabled && (aiHarnessEnabled || sandboxGeminiEnabled) ? promptBudget : null,
         problem_statement_md: problemStatementMd.trim(),
         assessment_guidelines_md: assessmentGuidelinesMd.trim(),
-        custom_instructions: ""
+        custom_instructions: "",
+        screen_observer_enabled: screenObserverEnabled,
+        screen_capture_interval_seconds: screenCaptureIntervalSeconds,
+        voice_viva_enabled: voiceVivaEnabled,
+        voice_viva_questions: voiceVivaQuestions.map((q) => q.trim()).filter(Boolean),
+        voice_viva_depth: voiceVivaDepth,
+        voice_viva_max_followups: voiceVivaMaxFollowups,
+        scoring_rubric: scoringRubric
       });
 
       // Stage workspace directly into Organizer Workspace Studio
@@ -327,10 +419,37 @@ export const CreateAssessmentForm: React.FC<Props> = ({ onCreated }) => {
           </div>
         </div>
 
-        <div className="space-y-2">
-          <label className="block text-xs font-medium text-slate-700">Role Track</label>
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
-            {ROLE_TRACK_OPTIONS.map((t) => {
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="block text-xs font-medium text-slate-700">Role Track</label>
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200/80 text-[11px] font-medium">
+              <button
+                type="button"
+                onClick={() => handleTrackGroupChange("industry")}
+                className={`px-2.5 py-1 rounded-md transition ${
+                  trackGroup === "industry"
+                    ? "bg-white text-slate-900 shadow-xs font-semibold"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Industry Engineering (10)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleTrackGroupChange("university")}
+                className={`px-2.5 py-1 rounded-md transition ${
+                  trackGroup === "university"
+                    ? "bg-white text-slate-900 shadow-xs font-semibold"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                University &amp; Academic (5)
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+            {ROLE_TRACK_OPTIONS.filter((t) => t.group === trackGroup).map((t) => {
               const active = roleTrack === t.id;
               return (
                 <button
@@ -369,21 +488,58 @@ export const CreateAssessmentForm: React.FC<Props> = ({ onCreated }) => {
           </h2>
         </div>
 
-        <div>
-          <label className="block text-xs font-medium text-slate-700 mb-1.5">
-            Engineering Task Type
-          </label>
-          <select
-            value={taskType}
-            onChange={(e) => setTaskType(e.target.value as TaskType)}
-            className="saas-input w-full px-3.5 py-2.5 rounded-xl text-sm bg-white"
-          >
-            {TASK_TYPE_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              Assessment Level / Target Cohort
+            </label>
+            <select
+              value={difficulty}
+              onChange={(e) => setDifficulty(e.target.value as DifficultyLevel)}
+              className="saas-input w-full px-3.5 py-2.5 rounded-xl text-sm bg-white"
+            >
+              {(["Industry Engineering Levels", "University & Academic Levels"] as const).map(
+                (groupName) => (
+                  <optgroup key={groupName} label={groupName}>
+                    {DIFFICULTY_LEVEL_OPTIONS.filter((opt) => opt.group === groupName).map(
+                      (opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      )
+                    )}
+                  </optgroup>
+                )
+              )}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              Engineering Task Type
+            </label>
+            <select
+              value={taskType}
+              onChange={(e) => setTaskType(e.target.value as TaskType)}
+              className="saas-input w-full px-3.5 py-2.5 rounded-xl text-sm bg-white"
+            >
+              {(
+                [
+                  "Production & Diagnostics",
+                  "Architecture & Build",
+                  "Academic & Core CS"
+                ] as const
+              ).map((groupName) => (
+                <optgroup key={groupName} label={groupName}>
+                  {TASK_TYPE_OPTIONS.filter((opt) => opt.group === groupName).map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </div>
         </div>
 
         {/* 3 Real-World Repository Source Options */}
@@ -584,27 +740,81 @@ export const CreateAssessmentForm: React.FC<Props> = ({ onCreated }) => {
             </label>
             <input
               type="number"
-              min={15}
-              max={180}
+              min={5}
+              max={300}
               value={timeLimit}
               onChange={(e) => setTimeLimit(Number(e.target.value))}
               className="saas-input w-full px-3.5 py-2.5 rounded-xl text-sm font-mono"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              AI Prompt Budget
-            </label>
-            <input
-              type="number"
-              min={1}
-              max={200}
-              value={promptBudget}
-              onChange={(e) => setPromptBudget(Number(e.target.value))}
-              className="saas-input w-full px-3.5 py-2.5 rounded-xl text-sm font-mono"
-            />
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label className="block text-xs font-medium text-slate-700">AI Prompt Budget</label>
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={promptBudgetEnabled}
+                  onChange={(e) => setPromptBudgetEnabled(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>{promptBudgetEnabled ? "Enforce cap" : "Disabled (Unlimited)"}</span>
+              </label>
+            </div>
+            {promptBudgetEnabled ? (
+              <input
+                type="number"
+                min={1}
+                max={200}
+                value={promptBudget}
+                onChange={(e) => setPromptBudget(Number(e.target.value))}
+                className="saas-input w-full px-3.5 py-2.5 rounded-xl text-sm font-mono"
+              />
+            ) : (
+              <div className="px-3.5 py-2.5 rounded-xl border border-slate-200/80 bg-slate-50 text-xs text-slate-500">
+                No prompt limit enforced (unlimited AI turns)
+              </div>
+            )}
           </div>
         </div>
+
+        {/* Supported Polyglot Languages Strip */}
+        {supportedLanguages.length > 0 && (
+          <div className="pt-3 border-t border-slate-100 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-medium text-slate-600">
+                Supported Evaluation Languages ({supportedLanguages.length})
+              </span>
+              <span className="text-slate-400">
+                {supportedLanguages.filter((l) => l.runtime_available).length} runtimes active on
+                this host
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {supportedLanguages.map((lang) => (
+                <span
+                  key={lang.id}
+                  title={
+                    lang.runtime_available
+                      ? `${lang.name} — active (${lang.detected_binaries.join(", ")})`
+                      : `${lang.name} — editor & Cloud Run polyglot image supported`
+                  }
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-medium border inline-flex items-center gap-1.5 ${
+                    lang.runtime_available
+                      ? "bg-emerald-50/60 border-emerald-200/80 text-emerald-800"
+                      : "bg-slate-50 border-slate-200/70 text-slate-500"
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      lang.runtime_available ? "bg-emerald-500" : "bg-slate-300"
+                    }`}
+                  />
+                  {lang.name.replace(" (Node.js)", "").replace(" (Docker, K8s, Shell, Terraform)", "")}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Section 3: AI Assistant & API Access */}
@@ -823,26 +1033,68 @@ export const CreateAssessmentForm: React.FC<Props> = ({ onCreated }) => {
 
       {/* Section 4: Problem Statement & Assessment Guidelines */}
       <section className="bg-white border border-[#e4e7ec] rounded-2xl p-6 shadow-[0_1px_2px_rgba(16,24,40,0.04)] space-y-5">
-        <div className="pb-4 border-b border-[#f2f4f7]">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600">
-            Step 4 · Candidate Brief
+        <div className="pb-4 border-b border-[#f2f4f7] flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600">
+              Step 4 · Candidate Brief
+            </div>
+            <h2 className="text-base font-semibold text-slate-900 mt-0.5 flex items-center gap-2">
+              <FileText className="w-4 h-4 text-slate-500" />
+              Problem Statement &amp; Assessment Guidelines
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Browse real-world templates or author custom Markdown briefs displayed directly in the
+              candidate workspace.
+            </p>
           </div>
-          <h2 className="text-base font-semibold text-slate-900 mt-0.5 flex items-center gap-2">
-            <FileText className="w-4 h-4 text-slate-500" />
-            Problem Statement &amp; Assessment Guidelines
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Both fields support full Markdown formatting and are displayed directly in the candidate
-            workspace.
-          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setBriefLibraryTab("bundles");
+              setBriefLibraryOpen(true);
+            }}
+            className="px-3.5 py-2 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/70 text-indigo-700 text-xs font-semibold inline-flex items-center gap-1.5 transition shrink-0"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            Brief &amp; Guidelines Library
+          </button>
         </div>
+
+        {appliedBriefBanner && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+              {appliedBriefBanner}
+            </span>
+            <button
+              type="button"
+              onClick={() => setAppliedBriefBanner(null)}
+              className="text-[11px] font-medium text-emerald-700 hover:underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <label className="text-xs font-semibold text-slate-900">Problem Statement</label>
-            <span className="text-[11px] font-mono text-slate-400">
-              {problemStatementMd.length} / 10000
-            </span>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setBriefLibraryTab("problems");
+                  setBriefLibraryOpen(true);
+                }}
+                className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1"
+              >
+                <BookOpen className="w-3 h-3" />
+                Browse Problem Statements
+              </button>
+              <span className="text-[11px] font-mono text-slate-400">
+                {problemStatementMd.length} / 10000
+              </span>
+            </div>
           </div>
           <p className="text-xs text-slate-500">
             Describe the problem in clear product or engineering terms — or leave blank to draft
@@ -861,9 +1113,22 @@ export const CreateAssessmentForm: React.FC<Props> = ({ onCreated }) => {
         <div className="space-y-2 pt-2 border-t border-[#f2f4f7]">
           <div className="flex items-center justify-between gap-2">
             <label className="text-xs font-semibold text-slate-900">Assessment Guidelines</label>
-            <span className="text-[11px] font-mono text-slate-400">
-              {assessmentGuidelinesMd.length} / 10000
-            </span>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setBriefLibraryTab("guidelines");
+                  setBriefLibraryOpen(true);
+                }}
+                className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1"
+              >
+                <BookOpen className="w-3 h-3" />
+                Browse Guidelines Library
+              </button>
+              <span className="text-[11px] font-mono text-slate-400">
+                {assessmentGuidelinesMd.length} / 10000
+              </span>
+            </div>
           </div>
           <p className="text-xs text-slate-500">
             Share expectations, evaluation focus areas, and workspace guidelines for candidates.
@@ -878,6 +1143,38 @@ export const CreateAssessmentForm: React.FC<Props> = ({ onCreated }) => {
           />
         </div>
       </section>
+
+      {/* Section 5: Live Observation & Voice Viva */}
+      <VivaQuestionConfig
+        stepLabel="Step 5 · Live Observation & Voice Viva"
+        screenObserverEnabled={screenObserverEnabled}
+        onScreenObserverEnabledChange={setScreenObserverEnabled}
+        screenCaptureIntervalSeconds={screenCaptureIntervalSeconds}
+        onScreenCaptureIntervalSecondsChange={setScreenCaptureIntervalSeconds}
+        voiceVivaEnabled={voiceVivaEnabled}
+        onVoiceVivaEnabledChange={setVoiceVivaEnabled}
+        voiceVivaQuestions={voiceVivaQuestions}
+        onVoiceVivaQuestionsChange={setVoiceVivaQuestions}
+        voiceVivaDepth={voiceVivaDepth}
+        onVoiceVivaDepthChange={setVoiceVivaDepth}
+        voiceVivaMaxFollowups={voiceVivaMaxFollowups}
+        onVoiceVivaMaxFollowupsChange={setVoiceVivaMaxFollowups}
+      />
+
+      {/* Section 6: Scoring Profile & Weightages */}
+      <ScoringRubricConfigPanel
+        stepLabel="Step 6 · Scoring Profile & Weightages"
+        difficulty={difficulty}
+        roleTrack={roleTrack}
+        voiceVivaEnabled={voiceVivaEnabled}
+        aiHarnessEnabled={aiHarnessEnabled}
+        value={scoringRubric}
+        onChange={(next) => {
+          setScoringRubric(next);
+          setScoringCustomized(next.preset_id === "custom");
+        }}
+        onOpenGuidelines={onOpenScoringGuidelines}
+      />
 
       {error && (
         <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex flex-wrap items-center justify-between gap-3">
@@ -938,6 +1235,25 @@ export const CreateAssessmentForm: React.FC<Props> = ({ onCreated }) => {
           setAppliedTemplateBanner(
             `Applied "${name}" preset to System Instructions and SKILL.md.`
           );
+        }}
+      />
+
+      <BriefTemplateLibraryModal
+        open={briefLibraryOpen}
+        initialTab={briefLibraryTab}
+        onClose={() => setBriefLibraryOpen(false)}
+        onApplyProblem={(content, name) => {
+          setProblemStatementMd(content);
+          setAppliedBriefBanner(`Applied "${name}" to Problem Statement — feel free to customize.`);
+        }}
+        onApplyGuidelines={(content, name) => {
+          setAssessmentGuidelinesMd(content);
+          setAppliedBriefBanner(`Applied "${name}" to Assessment Guidelines — feel free to customize.`);
+        }}
+        onApplyBundle={(problemMd, guidelinesMd, name) => {
+          setProblemStatementMd(problemMd);
+          setAssessmentGuidelinesMd(guidelinesMd);
+          setAppliedBriefBanner(`Applied "${name}" pack to Problem Statement and Assessment Guidelines.`);
         }}
       />
     </form>

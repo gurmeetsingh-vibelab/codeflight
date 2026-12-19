@@ -116,8 +116,10 @@ def test_organizer_create_assessment_candidate_join_and_full_trace_report(tmp_pa
         assert flow_res.status_code == 200
         assert flow_res.json()["exported_script_path"] == "custom_agent_loop.py"
 
+        sandbox_info = client.get(f"/api/v1/sessions/{session_id}/sandbox/info").json()
         sandbox_gemini = client.post(
             f"/api/v1/sessions/{session_id}/sandbox/gemini",
+            headers={"X-API-Key": sandbox_info["api_key"]},
             json={
                 "prompt": "Analyze concurrency race condition in reserve() because lock is missing",
                 "model": "gemini-2.5-flash",

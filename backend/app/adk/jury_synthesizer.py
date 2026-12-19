@@ -15,10 +15,20 @@ from app.adk.jury_judges import (
 )
 from app.adk.observer_ai_collab import AiCollaborationObserverAgent
 from app.adk.observer_execution import ExecutionObserverAgent
+from app.adk.scoring_profiles import (
+    calibration_label_for,
+    compute_academic_band,
+    compute_hiring_recommendation,
+    resolve_scoring_rubric,
+    role_focus_notes_for,
+)
 from app.config import Settings
 from app.logging_utils import get_logger
+from app.multimodal.schemas import InvalidIdentifierError
+from app.multimodal.voice_agent import build_voice_viva_questions, summarize_voice_viva
 from app.schemas.agent_config import PlatformAgentConfig
 from app.schemas.incident import GroundTruthIncident
+from app.schemas.scoring import ScoringBreakdown
 from app.schemas.session import SessionConfig
 from app.schemas.trajectory import TrajectoryEvent
 from app.schemas.verdict import HiringRecommendation, JuryVerdict, PrepDebrief
@@ -27,14 +37,12 @@ from app.telemetry.diff_tracker import capture_repo_diff
 logger = get_logger("adk.jury_synthesizer", plane="PLANE_A")
 
 
-def _compute_recommendation(overall_score: float, passed: bool) -> HiringRecommendation:
-    if not passed or overall_score < 60.0:
-        return "NO_HIRE"
-    if overall_score >= 88.0:
-        return "STRONG_HIRE"
-    if overall_score >= 76.0:
-        return "HIRE"
-    return "LEAN_HIRE"
+def _compute_recommendation(
+    overall_score: float,
+    passed: bool,
+    pass_threshold: float = 70.0,
+) -> HiringRecommendation:
+    return compute_hiring_recommendation(overall_score, passed, pass_threshold)
 
 
 class JuryPipeline:
@@ -97,6 +105,8 @@ class JuryPipeline:
             hidden_results=hidden_results,
         )
 
+        rubric = resolve_scoring_rubric(session)
+
         ctx = JudgeContext(
             session_id=session.session_id,
             ground_truth=ground_truth,
@@ -106,17 +116,18 @@ class JuryPipeline:
             diff_snapshot=diff_snapshot,
             hidden_results=hidden_results,
             code_diff_review=code_diff_review,
+            session=session,
+            scoring_rubric=rubric,
         )
 
-        # Stage 3: ParallelAgent 3-Judge Panel (all judges receive Stage 2 code_diff_review)
+        # Stage 3: ParallelAgent 3-Judge Panel (all judges receive Stage 2 code_diff_review & rubric)
         j_root, j_ai, j_patch = await asyncio.gather(
             self.judge_root.evaluate(ctx),
             self.judge_ai.evaluate(ctx),
             self.judge_patch.evaluate(ctx),
         )
-        deliberations = [j_root, j_ai, j_patch]
 
-        # Stage 4: Governance audit + Jury Synthesizer aggregation -> JuryVerdict
+        # Stage 4: Governance audit, optional Voice Viva lookup & calibrated Jury Synthesizer -> JuryVerdict
         governance_audit = self.governance_auditor.audit(
             session=session,
             events=events,
@@ -126,27 +137,99 @@ class JuryPipeline:
             diff_snapshot=diff_snapshot,
         )
 
-        enabled_flags = [
-            self.judge_root.enabled,
-            self.judge_ai.enabled,
-            self.judge_patch.enabled,
+        voice_viva_score: float | None = None
+        try:
+            voice_questions = build_voice_viva_questions(
+                session,
+                custom_questions=session.voice_viva_questions,
+            )
+            voice_summary = summarize_voice_viva(
+                self.settings,
+                session.session_id,
+                total_questions=len(voice_questions),
+                session=session,
+            )
+            voice_viva_score = voice_summary.avg_overall_score
+        except InvalidIdentifierError:
+            voice_viva_score = None
+
+        voice_viva_blended = bool(
+            rubric.weight_voice_viva > 0.0 and voice_viva_score is not None
+        )
+        raw_weights: dict[str, float] = {
+            "patch_and_tests": rubric.weight_patch_and_tests if self.judge_patch.enabled else 0.0,
+            "root_cause": rubric.weight_root_cause if self.judge_root.enabled else 0.0,
+            "ai_collab": rubric.weight_ai_collab if self.judge_ai.enabled else 0.0,
+            "voice_viva": rubric.weight_voice_viva if voice_viva_blended else 0.0,
+        }
+        total_weight = sum(raw_weights.values())
+        if total_weight <= 0.0:
+            enabled_map = {
+                "patch_and_tests": 1.0 if self.judge_patch.enabled else 0.0,
+                "root_cause": 1.0 if self.judge_root.enabled else 0.0,
+                "ai_collab": 1.0 if self.judge_ai.enabled else 0.0,
+                "voice_viva": 0.0,
+            }
+            if sum(enabled_map.values()) <= 0.0:
+                enabled_map = {
+                    "patch_and_tests": 1.0,
+                    "root_cause": 1.0,
+                    "ai_collab": 1.0,
+                    "voice_viva": 0.0,
+                }
+            raw_weights = enabled_map
+            total_weight = sum(raw_weights.values())
+
+        norm_exact = {k: v / total_weight for k, v in raw_weights.items()}
+        applied_weights = {k: round(v, 4) for k, v in norm_exact.items()}
+        residual = round(1.0 - sum(applied_weights.values()), 4)
+        if residual != 0.0:
+            dominant_key = max(applied_weights, key=lambda k: applied_weights[k])
+            applied_weights[dominant_key] = round(applied_weights[dominant_key] + residual, 4)
+
+        deliberations = [
+            j_root.model_copy(update={"weight": applied_weights["root_cause"]}),
+            j_ai.model_copy(update={"weight": applied_weights["ai_collab"]}),
+            j_patch.model_copy(update={"weight": applied_weights["patch_and_tests"]}),
         ]
-        active_deliberations = [
-            d
-            for d, is_enabled in zip(deliberations, enabled_flags, strict=True)
-            if is_enabled
-        ]
-        if not active_deliberations:
-            active_deliberations = deliberations
-        total_weight = sum(d.weight for d in active_deliberations)
-        if total_weight > 0:
-            raw_score = sum(d.score * d.weight for d in active_deliberations) / total_weight
-            overall_score = round(max(0.0, min(100.0, raw_score)), 1)
-        else:
-            overall_score = 0.0
+
+        raw_score = (
+            j_patch.score * norm_exact["patch_and_tests"]
+            + j_root.score * norm_exact["root_cause"]
+            + j_ai.score * norm_exact["ai_collab"]
+            + ((voice_viva_score or 0.0) * norm_exact["voice_viva"] if voice_viva_blended else 0.0)
+        )
+        overall_score = round(max(0.0, min(100.0, raw_score)), 1)
+
         must_pass_ok = all(r.passed for r in hidden_results if r.must_pass) and bool(hidden_results)
-        passed = overall_score >= 70.0 and must_pass_ok
-        recommendation = _compute_recommendation(overall_score, passed)
+        if rubric.require_must_pass_tests:
+            passed = overall_score >= rubric.pass_threshold and must_pass_ok
+        else:
+            passed = overall_score >= rubric.pass_threshold
+
+        recommendation = _compute_recommendation(overall_score, passed, rubric.pass_threshold)
+        academic_band = (
+            compute_academic_band(overall_score, rubric.pass_threshold)
+            if rubric.evaluation_context == "UNIVERSITY_EXAM"
+            else None
+        )
+        calibration_label = calibration_label_for(
+            session.difficulty,
+            session.role_track,
+            evaluation_context=rubric.evaluation_context,
+        )
+        scoring_breakdown = ScoringBreakdown(
+            preset_id=rubric.preset_id,
+            calibration_label=calibration_label,
+            evaluation_context=rubric.evaluation_context,
+            applied_weights=applied_weights,
+            pass_threshold=rubric.pass_threshold,
+            require_must_pass_tests=rubric.require_must_pass_tests,
+            academic_band=academic_band,
+            voice_viva_score=voice_viva_score,
+            voice_viva_blended=voice_viva_blended,
+            role_focus_notes=role_focus_notes_for(session.role_track, session.difficulty),
+        )
 
         # PREP_MODE unlocks full GroundTruthIncident debrief; EVAL_MODE strictly redacts it
         prep_debrief: PrepDebrief | None = None
@@ -159,10 +242,22 @@ class JuryPipeline:
                 ),
             )
 
+        band_suffix = f" · {academic_band}" if academic_band else ""
+        viva_suffix = (
+            f" Voice Viva oral score: {voice_viva_score:.1f}/100 "
+            f"({'blended' if voice_viva_blended else 'separate standalone'})."
+            if voice_viva_score is not None
+            else ""
+        )
         summary = (
-            f"Candidate achieved {overall_score}/100 ({recommendation}) on track '{session.role_track}'. "
-            f"Hidden verification {'PASSED' if must_pass_ok else 'FAILED'}; "
-            f"AI collaboration profile: {ai_obs.profile}."
+            f"Candidate achieved {overall_score}/100 ({recommendation}{band_suffix}) under "
+            f"'{calibration_label}'. Hidden verification {'PASSED' if must_pass_ok else 'FAILED'}; "
+            f"AI collaboration profile: {ai_obs.profile}.{viva_suffix}"
+        )
+        viva_trace_note = (
+            f", voice_viva={voice_viva_score} (w={applied_weights['voice_viva']}, blended={voice_viva_blended})"
+            if voice_viva_score is not None
+            else ", voice_viva=not_recorded"
         )
         synth_trace = [
             (
@@ -171,15 +266,23 @@ class JuryPipeline:
                 f"{len(code_diff_review.strengths)} strength(s), {len(code_diff_review.risks)} risk(s)) "
                 "before 3-Judge deliberation."
             ),
-            "Stage 3: Aggregated weighted scores from 3-Judge Panel: "
-            + ", ".join(f"{d.judge_id}={d.score} (w={d.weight})" for d in deliberations),
             (
-                f"Stage 4: Checked hard gate (overall_score={overall_score} >= 70.0 and "
-                f"must_pass_hidden_tests={must_pass_ok}) and governance audit "
-                f"(policy_compliant={governance_audit.policy_compliant}, "
+                f"Stage 3: Calibrated under '{calibration_label}' (preset={rubric.preset_id}, "
+                f"context={rubric.evaluation_context}). Aggregated weighted scores: "
+                + ", ".join(f"{d.judge_id}={d.score} (w={d.weight})" for d in deliberations)
+                + viva_trace_note
+                + "."
+            ),
+            (
+                f"Stage 4: Checked pass gate (overall_score={overall_score} >= {rubric.pass_threshold}, "
+                f"require_must_pass_tests={rubric.require_must_pass_tests}, must_pass_ok={must_pass_ok}) "
+                f"and governance audit (policy_compliant={governance_audit.policy_compliant}, "
                 f"events={governance_audit.total_events_traced}, flags={len(governance_audit.flags)})."
             ),
-            f"Emitted final verdict passed={passed}, recommendation={recommendation}, mode={session.mode}.",
+            (
+                f"Emitted final verdict passed={passed}, recommendation={recommendation}, "
+                f"academic_band={academic_band or 'N/A'}, mode={session.mode}."
+            ),
         ]
 
         verdict = JuryVerdict(
@@ -196,6 +299,7 @@ class JuryPipeline:
             prep_debrief=prep_debrief,
             code_diff_review=code_diff_review,
             governance_audit=governance_audit,
+            scoring_breakdown=scoring_breakdown,
         )
         logger.info(
             "Synthesized JuryVerdict score=%.1f passed=%s rec=%s",

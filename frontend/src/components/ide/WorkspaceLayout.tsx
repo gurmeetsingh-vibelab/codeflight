@@ -6,8 +6,10 @@ import {
   BookOpen,
   Files,
   PanelRightOpen,
+  PanelRightClose,
   GitBranch,
-  Sparkles
+  Sparkles,
+  Mic
 } from "lucide-react";
 import {
   createFolder,
@@ -24,6 +26,8 @@ import { LeftPanelTab, LeftWorkspacePanel } from "./LeftWorkspacePanel";
 import { CodeEditor, OpenTab } from "./CodeEditor";
 import { BottomConsole, ConsoleTab } from "./BottomConsole";
 import { AiStudioPanel } from "./AiStudioPanel";
+import { ScreenObserverControl } from "./ScreenObserverControl";
+import { VoiceVivaPanel } from "./VoiceVivaPanel";
 
 interface Props {
   session: SessionConfig;
@@ -33,6 +37,7 @@ interface Props {
 }
 
 type DragTarget = "left" | "right" | "bottom" | null;
+type RightPanelTab = "assistant" | "voice";
 
 const LEFT_DEFAULT = 340;
 const LEFT_MIN = 240;
@@ -152,8 +157,33 @@ export const WorkspaceLayout: React.FC<Props> = ({
   const [consoleMaximized, setConsoleMaximized] = useState(false);
   const [consoleTab, setConsoleTab] = useState<ConsoleTab>("terminal");
 
-  // Right Panel (Standalone AI Chat Assistant)
-  const [aiOpen, setAiOpen] = useState(session.ai_harness_enabled);
+  // Right Panel (AI Assistant and/or Voice Viva)
+  const hasAiAssistant = Boolean(session.ai_harness_enabled);
+  const hasVoiceViva = Boolean(session.voice_viva_enabled);
+  const hasRightPanel = hasAiAssistant || hasVoiceViva;
+  const hasBothRightTabs = hasAiAssistant && hasVoiceViva;
+
+  const [rightOpen, setRightOpen] = useState<boolean>(hasRightPanel);
+  const [rightPanelTab, setRightPanelTab] = useState<RightPanelTab>(
+    hasAiAssistant ? "assistant" : "voice"
+  );
+  const [voiceCounts, setVoiceCounts] = useState<{ answered: number; total: number }>({
+    answered: 0,
+    total: session.voice_viva_questions?.length ?? 0
+  });
+
+  useEffect(() => {
+    setRightOpen(hasRightPanel);
+    setRightPanelTab(hasAiAssistant ? "assistant" : "voice");
+    setVoiceCounts({
+      answered: 0,
+      total: session.voice_viva_questions?.length ?? 0
+    });
+  }, [session.session_id, hasAiAssistant, hasRightPanel, session.voice_viva_questions?.length]);
+
+  const handleVoiceCountChange = useCallback((answered: number, total: number) => {
+    setVoiceCounts({ answered, total });
+  }, []);
 
   const [remainingSec, setRemainingSec] = useState<number>(
     (session.time_limit_minutes ?? 60) * 60
@@ -401,9 +431,18 @@ export const WorkspaceLayout: React.FC<Props> = ({
           <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 uppercase font-mono text-[10px] font-semibold">
             {session.role_track}
           </span>
-          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-mono text-[11px] font-semibold flex items-center gap-1">
+          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-mono text-[11px] font-semibold flex items-center gap-1 shrink-0">
             <Clock className="w-3 h-3 text-slate-500" /> {formatTimer(remainingSec)}
           </span>
+          {session.screen_observer_enabled && (
+            <ScreenObserverControl
+              sessionId={session.session_id}
+              enabled={Boolean(session.screen_observer_enabled)}
+              intervalSeconds={session.screen_capture_interval_seconds}
+              activeFile={activePath}
+              stopped={submitting}
+            />
+          )}
         </div>
 
         <button
@@ -417,14 +456,14 @@ export const WorkspaceLayout: React.FC<Props> = ({
         </button>
       </header>
 
-      {/* Main 3-Column Stretchable IDE Workbench */}
-      <div className="flex-1 flex min-h-0">
+      {/* Main 3-Column Stretchable IDE Workbench (Floating Rounded Panes) */}
+      <div className="flex-1 flex min-h-0 p-2 bg-[#f4f6f9]">
         {/* Left Panel: Problem | Instructions | Files (or Left Edge Rail) */}
         {leftOpen ? (
           <>
             <aside
               style={{ width: `${leftWidth}px` }}
-              className="bg-white min-h-0 shrink-0 flex flex-col"
+              className="studio-pane min-h-0 shrink-0 flex flex-col"
             >
               <LeftWorkspacePanel
                 session={session}
@@ -455,19 +494,19 @@ export const WorkspaceLayout: React.FC<Props> = ({
               title="Drag to resize · Double-click to reset"
               onMouseDown={startResize("left")}
               onDoubleClick={() => setLeftWidth(LEFT_DEFAULT)}
-              className="group relative w-[5px] -mx-[2px] z-10 cursor-col-resize shrink-0 flex items-center justify-center select-none"
+              className="group relative w-2 z-10 cursor-col-resize shrink-0 flex items-center justify-center select-none"
             >
               <div
-                className={`h-full transition-all duration-150 ${
+                className={`h-16 rounded-full transition-all duration-150 ${
                   dragging === "left"
-                    ? "w-[3px] bg-indigo-500"
-                    : "w-px bg-slate-200 group-hover:w-[3px] group-hover:bg-indigo-400/80"
+                    ? "w-[3px] h-full bg-indigo-500"
+                    : "w-[2px] bg-transparent group-hover:w-[3px] group-hover:h-28 group-hover:bg-indigo-400/80"
                 }`}
               />
             </div>
           </>
         ) : (
-          <div className="w-9 bg-slate-50 border-r border-slate-200 flex flex-col items-center py-2 gap-1.5 shrink-0">
+          <div className="w-10 mr-2 studio-pane flex flex-col items-center py-2.5 gap-1.5 shrink-0">
             <button
               type="button"
               title="Open Problem Statement"
@@ -507,7 +546,7 @@ export const WorkspaceLayout: React.FC<Props> = ({
         {/* Center: Multi-Tab Code Editor + Resizable Bottom Terminal/Notes */}
         <main className="flex-1 flex flex-col min-w-0 min-h-0">
           {!(consoleOpen && consoleMaximized) && (
-            <div className="flex-1 min-h-0">
+            <div className="flex-1 min-h-0 studio-pane">
               <CodeEditor
                 tabs={tabs}
                 activePath={activePath}
@@ -535,13 +574,13 @@ export const WorkspaceLayout: React.FC<Props> = ({
               title="Drag to resize · Double-click to reset"
               onMouseDown={startResize("bottom")}
               onDoubleClick={() => setBottomHeight(BOTTOM_DEFAULT)}
-              className="group relative h-[5px] -my-[2px] z-10 cursor-row-resize shrink-0 flex items-center justify-center select-none"
+              className="group relative h-2 z-10 cursor-row-resize shrink-0 flex items-center justify-center select-none"
             >
               <div
-                className={`w-full transition-all duration-150 ${
+                className={`w-16 rounded-full transition-all duration-150 ${
                   dragging === "bottom"
-                    ? "h-[3px] bg-indigo-500"
-                    : "h-px bg-slate-200 group-hover:h-[3px] group-hover:bg-indigo-400/80"
+                    ? "h-[3px] w-full bg-indigo-500"
+                    : "h-[2px] bg-transparent group-hover:h-[3px] group-hover:w-28 group-hover:bg-indigo-400/80"
                 }`}
               />
             </div>
@@ -555,10 +594,10 @@ export const WorkspaceLayout: React.FC<Props> = ({
             }
             className={
               !consoleOpen
-                ? "h-8 shrink-0 border-t border-slate-200"
+                ? "h-9 mt-2 shrink-0 studio-pane"
                 : consoleMaximized
-                ? "flex-1 min-h-0"
-                : "shrink-0"
+                ? "flex-1 min-h-0 studio-pane"
+                : "shrink-0 studio-pane"
             }
           >
             <BottomConsole
@@ -577,9 +616,9 @@ export const WorkspaceLayout: React.FC<Props> = ({
           </div>
         </main>
 
-        {/* Right Panel: Standalone AI Assistant (or Right Edge Rail) */}
-        {session.ai_harness_enabled &&
-          (aiOpen ? (
+        {/* Right Panel: AI Assistant and/or Voice Viva (or Right Edge Rail) */}
+        {hasRightPanel &&
+          (rightOpen ? (
             <>
               {/* Interactive Right-Edge Resize Handle (double-click resets to 360px) */}
               <div
@@ -588,34 +627,158 @@ export const WorkspaceLayout: React.FC<Props> = ({
                 title="Drag to resize · Double-click to reset"
                 onMouseDown={startResize("right")}
                 onDoubleClick={() => setRightWidth(RIGHT_DEFAULT)}
-                className="group relative w-[5px] -mx-[2px] z-10 cursor-col-resize shrink-0 flex items-center justify-center select-none"
+                className="group relative w-2 z-10 cursor-col-resize shrink-0 flex items-center justify-center select-none"
               >
                 <div
-                  className={`h-full transition-all duration-150 ${
+                  className={`h-16 rounded-full transition-all duration-150 ${
                     dragging === "right"
-                      ? "w-[3px] bg-indigo-500"
-                      : "w-px bg-slate-200 group-hover:w-[3px] group-hover:bg-indigo-400/80"
+                      ? "w-[3px] h-full bg-indigo-500"
+                      : "w-[2px] bg-transparent group-hover:w-[3px] group-hover:h-28 group-hover:bg-indigo-400/80"
                   }`}
                 />
               </div>
 
               <aside
                 style={{ width: `${rightWidth}px` }}
-                className="min-h-0 shrink-0 flex flex-col"
+                className="studio-pane min-h-0 shrink-0 flex flex-col"
               >
-                <AiStudioPanel
-                  sessionId={session.session_id}
-                  initialPromptBudget={session.ai_prompt_budget}
-                  onCollapse={() => setAiOpen(false)}
-                />
+                {hasBothRightTabs ? (
+                  <>
+                    <div className="h-9 px-2 bg-slate-50/80 border-b border-slate-200 flex items-center justify-between gap-1 shrink-0 select-none">
+                      <div className="flex items-center gap-0.5 h-full min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => setRightPanelTab("assistant")}
+                          className={`h-full px-2 flex items-center gap-1 border-b-2 text-[11px] transition shrink-0 ${
+                            rightPanelTab === "assistant"
+                              ? "border-slate-900 text-slate-900 font-semibold"
+                              : "border-transparent text-slate-500 hover:text-slate-900"
+                          }`}
+                        >
+                          <Sparkles className="w-3 h-3 text-indigo-600" />
+                          <span>AI Assistant</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRightPanelTab("voice")}
+                          className={`h-full px-2 flex items-center gap-1 border-b-2 text-[11px] transition shrink-0 ${
+                            rightPanelTab === "voice"
+                              ? "border-slate-900 text-slate-900 font-semibold"
+                              : "border-transparent text-slate-500 hover:text-slate-900"
+                          }`}
+                        >
+                          <Mic className="w-3 h-3 text-indigo-600" />
+                          <span>
+                            Voice Viva
+                            {voiceCounts.total > 0
+                              ? ` (${voiceCounts.answered}/${voiceCounts.total})`
+                              : ""}
+                          </span>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        title="Collapse Right Panel"
+                        onClick={() => setRightOpen(false)}
+                        className="p-1 rounded-md hover:bg-slate-200/80 text-slate-500 hover:text-slate-900 transition shrink-0"
+                      >
+                        <PanelRightClose className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div
+                      className={
+                        rightPanelTab === "assistant"
+                          ? "flex-1 min-h-0 flex flex-col"
+                          : "hidden"
+                      }
+                    >
+                      <AiStudioPanel
+                        sessionId={session.session_id}
+                        initialPromptBudget={session.ai_prompt_budget}
+                        onCollapse={() => setRightOpen(false)}
+                      />
+                    </div>
+
+                    <div
+                      className={
+                        rightPanelTab === "voice" ? "flex-1 min-h-0 flex flex-col" : "hidden"
+                      }
+                    >
+                      <VoiceVivaPanel
+                        sessionId={session.session_id}
+                        activeFile={activePath}
+                        onAnsweredCountChange={handleVoiceCountChange}
+                      />
+                    </div>
+                  </>
+                ) : hasAiAssistant ? (
+                  <AiStudioPanel
+                    sessionId={session.session_id}
+                    initialPromptBudget={session.ai_prompt_budget}
+                    onCollapse={() => setRightOpen(false)}
+                  />
+                ) : (
+                  <VoiceVivaPanel
+                    sessionId={session.session_id}
+                    activeFile={activePath}
+                    onAnsweredCountChange={handleVoiceCountChange}
+                    onCollapse={() => setRightOpen(false)}
+                  />
+                )}
               </aside>
             </>
+          ) : hasVoiceViva ? (
+            <div className="w-10 ml-2 studio-pane flex flex-col items-center py-2.5 gap-1.5 shrink-0">
+              <button
+                type="button"
+                title="Open Right Panel"
+                onClick={() => setRightOpen(true)}
+                className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 transition"
+              >
+                <PanelRightOpen className="w-3.5 h-3.5" />
+              </button>
+              {hasAiAssistant && (
+                <button
+                  type="button"
+                  title="Open AI Assistant"
+                  onClick={() => {
+                    setRightPanelTab("assistant");
+                    setRightOpen(true);
+                  }}
+                  className="p-1.5 rounded-md text-slate-500 hover:text-indigo-600 hover:bg-slate-200/70 transition"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                title={
+                  voiceCounts.total > 0
+                    ? `Open Voice Viva (${voiceCounts.answered}/${voiceCounts.total})`
+                    : "Open Voice Viva"
+                }
+                onClick={() => {
+                  setRightPanelTab("voice");
+                  setRightOpen(true);
+                }}
+                className="p-1.5 rounded-md text-slate-500 hover:text-indigo-600 hover:bg-slate-200/70 flex flex-col items-center gap-0.5 transition"
+              >
+                <Mic className="w-3.5 h-3.5" />
+                {voiceCounts.total > 0 && (
+                  <span className="font-mono text-[9px] font-semibold text-slate-500">
+                    {voiceCounts.answered}/{voiceCounts.total}
+                  </span>
+                )}
+              </button>
+            </div>
           ) : (
             <button
               type="button"
               title="Open AI Assistant"
-              onClick={() => setAiOpen(true)}
-              className="w-9 bg-slate-50 hover:bg-slate-100 border-l border-slate-200 flex flex-col items-center pt-2.5 gap-2 text-slate-500 hover:text-indigo-600 shrink-0 transition"
+              onClick={() => setRightOpen(true)}
+              className="w-10 ml-2 studio-pane hover:bg-slate-50 flex flex-col items-center pt-2.5 gap-2 text-slate-500 hover:text-indigo-600 shrink-0 transition"
             >
               <PanelRightOpen className="w-3.5 h-3.5" />
               <Sparkles className="w-3.5 h-3.5" />

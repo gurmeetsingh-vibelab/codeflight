@@ -14,6 +14,7 @@ from app.schemas import (
     TrajectoryEvent,
     default_platform_agents,
 )
+from app.schemas.common import utc_now
 
 
 class GcpRepository:
@@ -156,6 +157,7 @@ class GcpRepository:
         async for doc in query.stream():
             await doc.reference.delete()
             deleted = True
+        await self._db.collection("organizer_workspace_state").document(assessment_id).delete()
         return deleted
 
     async def list_agent_configs(self) -> list[PlatformAgentConfig]:
@@ -175,3 +177,57 @@ class GcpRepository:
         async for doc in self._db.collection("platform_agent_configs").stream():
             await doc.reference.delete()
         return default_platform_agents()
+
+    async def save_organizer_memory(
+        self, assessment_id: str, payload: dict[str, object]
+    ) -> None:
+        await (
+            self._db.collection("organizer_workspace_state")
+            .document(assessment_id)
+            .set(
+                {
+                    "assessment_id": assessment_id,
+                    "memory": payload,
+                    "updated_at": utc_now().isoformat(),
+                },
+                merge=True,
+            )
+        )
+
+    async def get_organizer_memory(self, assessment_id: str) -> dict[str, object] | None:
+        snap = await (
+            self._db.collection("organizer_workspace_state").document(assessment_id).get()
+        )
+        if not snap.exists:
+            return None
+        data = snap.to_dict() or {}
+        memory = data.get("memory")
+        return memory if isinstance(memory, dict) else None
+
+    async def save_organizer_history(
+        self, assessment_id: str, messages: list[dict[str, object]]
+    ) -> None:
+        await (
+            self._db.collection("organizer_workspace_state")
+            .document(assessment_id)
+            .set(
+                {
+                    "assessment_id": assessment_id,
+                    "history": messages,
+                    "updated_at": utc_now().isoformat(),
+                },
+                merge=True,
+            )
+        )
+
+    async def get_organizer_history(
+        self, assessment_id: str
+    ) -> list[dict[str, object]] | None:
+        snap = await (
+            self._db.collection("organizer_workspace_state").document(assessment_id).get()
+        )
+        if not snap.exists:
+            return None
+        data = snap.to_dict() or {}
+        history = data.get("history")
+        return history if isinstance(history, list) else None

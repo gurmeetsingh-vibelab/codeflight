@@ -17,6 +17,8 @@ EventType = Literal[
     "AI_PROMPT",
     "AI_DIFF_APPLIED",
     "HYPOTHESIS_SUBMITTED",
+    "SCREEN_OBSERVATION",
+    "VOICE_RESPONSE",
 ]
 
 ActorType = Literal[
@@ -88,6 +90,36 @@ class HypothesisSubmittedPayload(StrictModel):
     supporting_evidence: list[str] = Field(default_factory=list)
 
 
+class ScreenObservationPayload(StrictModel):
+    observation_id: str
+    source: Literal["SCREEN_CAPTURE", "VISIBILITY_EVENT", "WORKSPACE_SNAPSHOT"]
+    focus_state: Literal[
+        "ON_TASK",
+        "DOCUMENTATION",
+        "OFF_TASK",
+        "EXTERNAL_AI_DETECTED",
+        "IDLE",
+    ]
+    activity_summary: str
+    integrity_flags: list[str] = Field(default_factory=list)
+    active_file: str | None = None
+    has_frame_image: bool = False
+
+
+class VoiceResponsePayload(StrictModel):
+    response_id: str
+    question_index: int
+    question_text: str
+    transcript_excerpt: str = ""
+    duration_seconds: float = 0.0
+    has_audio: bool = False
+    overall_score: float = 0.0
+    code_comprehension_score: float = 0.0
+    root_cause_clarity_score: float = 0.0
+    architecture_depth_score: float = 0.0
+    communication_clarity_score: float = 0.0
+
+
 PAYLOAD_MODEL_MAP: dict[str, type[StrictModel]] = {
     "FILE_READ": FileReadPayload,
     "FILE_EDIT": FileEditPayload,
@@ -96,6 +128,8 @@ PAYLOAD_MODEL_MAP: dict[str, type[StrictModel]] = {
     "AI_PROMPT": AiPromptPayload,
     "AI_DIFF_APPLIED": AiDiffAppliedPayload,
     "HYPOTHESIS_SUBMITTED": HypothesisSubmittedPayload,
+    "SCREEN_OBSERVATION": ScreenObservationPayload,
+    "VOICE_RESPONSE": VoiceResponsePayload,
 }
 
 

@@ -13,9 +13,6 @@ def resolve_jailed_path(workspace_repo: Path, relative_path: str) -> Path:
         raise HTTPException(status_code=403, detail="Invalid workspace file path")
 
     cleaned = relative_path.replace("\\", "/").lstrip("/")
-    if cleaned.startswith(".git/") or cleaned == ".git":
-        raise HTTPException(status_code=403, detail="Direct access to .git metadata is forbidden")
-
     root = workspace_repo.resolve()
     candidate = (root / cleaned).resolve()
     if not candidate.is_relative_to(root):
@@ -23,4 +20,8 @@ def resolve_jailed_path(workspace_repo: Path, relative_path: str) -> Path:
             status_code=403,
             detail="Path traversal outside Plane B workspace is strictly forbidden",
         )
+    # Check `.git` AFTER `.resolve()` so `sub/../.git/config` or `./.git/hooks/...` cannot bypass!
+    rel_parts = candidate.relative_to(root).parts
+    if ".git" in rel_parts:
+        raise HTTPException(status_code=403, detail="Direct access to .git metadata is forbidden")
     return candidate

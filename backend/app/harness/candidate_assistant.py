@@ -15,6 +15,14 @@ from app.harness.workspace_tools import (
     search_workspace_code,
 )
 from app.logging_utils import get_logger
+from app.memory import (
+    SAFE_GUARDRAIL_REFUSAL_MD,
+    append_candidate_chat_turns,
+    check_candidate_prompt_guardrails,
+    get_candidate_chat_context,
+    load_candidate_chat_memory,
+    scrub_candidate_response,
+)
 from app.schemas.harness import (
     HarnessPromptRequest,
     HarnessPromptResponse,
@@ -24,7 +32,7 @@ from app.schemas.harness import (
 
 logger = get_logger("harness.candidate_assistant", plane="PLANE_B")
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash"
 
 
 def is_genai_live_available(settings: Settings) -> bool:
@@ -157,6 +165,33 @@ class CandidateAiHarness:
         candidate_gemini_model: str = DEFAULT_GEMINI_MODEL,
     ) -> tuple[HarnessPromptResponse, list[str]]:
         """Execute Organizer-governed read-only Gemini Chat (default) or optional Coding Agent."""
+        # Server-side pre-LLM guardrail check (blocks injection, secret/ground-truth/rule extraction)
+        blocked_event = check_candidate_prompt_guardrails(request.prompt_text)
+        if blocked_event is not None:
+            refusal_md = SAFE_GUARDRAIL_REFUSAL_MD
+            await asyncio.to_thread(
+                append_candidate_chat_turns,
+                self.settings,
+                session_id,
+                user_content=request.prompt_text,
+                assistant_content=refusal_md,
+                referenced_files=request.referenced_files[:5],
+                guardrail_events=[blocked_event],
+            )
+            response = HarnessPromptResponse(
+                mode=request.mode,
+                response_markdown=refusal_md,
+                thoughts=["Reviewed request against workspace assistance scope."],
+                tool_trace=[],
+                proposed_diffs=[],
+                tokens_in=max(1, len(request.prompt_text.split()) * 2),
+                tokens_out=max(1, len(refusal_md.split()) * 2),
+                remaining_prompts=remaining_prompts,
+                remaining_tokens=remaining_tokens,
+            )
+            self._pending_diffs[(session_id, response.prompt_id)] = []
+            return response, []
+
         if request.mode == "chat":
             return await self._ask_chat(
                 session_id=session_id,
@@ -175,6 +210,8 @@ class CandidateAiHarness:
             request=request,
             remaining_prompts=remaining_prompts,
             remaining_tokens=remaining_tokens,
+            candidate_chat_instructions=candidate_chat_instructions,
+            candidate_chat_skill_md=candidate_chat_skill_md,
         )
 
     async def _ask_chat(
@@ -212,8 +249,19 @@ class CandidateAiHarness:
                     )
                 )
 
+        chat_memory = await asyncio.to_thread(
+            load_candidate_chat_memory,
+            self.settings,
+            session_id,
+        )
+        memory_context = get_candidate_chat_context(chat_memory)
+        memory_section = (
+            f"Previous Conversation Context:\n{memory_context}\n\n" if memory_context else ""
+        )
+
         context_str = "\n\n".join(file_context_blocks)
         full_prompt = (
+            f"{memory_section}"
             f"Candidate Question:\n{request.prompt_text}\n\n"
             f"Attached Workspace Files (read-only):\n{context_str or '(none attached)'}\n\n"
             f"Additional Logs:\n{request.include_logs or '(none)'}"
@@ -249,12 +297,34 @@ class CandidateAiHarness:
                 target_files=target_files,
             )
 
+        extra_secrets = [
+            v
+            for v in (self.settings.gemini_api_key, self.settings.antigravity_api_key)
+            if v and v.strip()
+        ]
+        scrubbed_md, scrub_events = scrub_candidate_response(
+            reply_md,
+            organizer_instructions=clean_instructions,
+            organizer_skill_md=clean_skill_md,
+            extra_secret_values=extra_secrets,
+        )
+
+        await asyncio.to_thread(
+            append_candidate_chat_turns,
+            self.settings,
+            session_id,
+            user_content=request.prompt_text,
+            assistant_content=scrubbed_md,
+            referenced_files=target_files,
+            guardrail_events=scrub_events,
+        )
+
         tokens_in = max(1, len(full_prompt.split()) * 2)
-        tokens_out = max(1, len(reply_md.split()) * 2)
+        tokens_out = max(1, len(scrubbed_md.split()) * 2)
 
         response = HarnessPromptResponse(
             mode="chat",
-            response_markdown=reply_md,
+            response_markdown=scrubbed_md,
             thoughts=thoughts,
             tool_trace=tool_trace,
             proposed_diffs=[],
@@ -275,6 +345,8 @@ class CandidateAiHarness:
         request: HarnessPromptRequest,
         remaining_prompts: int | None,
         remaining_tokens: int | None,
+        candidate_chat_instructions: str = "",
+        candidate_chat_skill_md: str = "",
     ) -> tuple[HarnessPromptResponse, list[str]]:
         """Optional tool-equipped Coding Agent path (only when Organizer enables it)."""
         thoughts: list[str] = []
@@ -338,9 +410,20 @@ class CandidateAiHarness:
                 )
             )
 
+        chat_memory = await asyncio.to_thread(
+            load_candidate_chat_memory,
+            self.settings,
+            session_id,
+        )
+        memory_context = get_candidate_chat_context(chat_memory)
+        memory_section = (
+            f"Previous Conversation Context:\n{memory_context}\n\n" if memory_context else ""
+        )
+
         context_str = "\n\n".join(file_context_blocks)
         full_prompt = (
             f"Mode: AGENT\n"
+            f"{memory_section}"
             f"Candidate Prompt:\n{request.prompt_text}\n\n"
             f"Workspace Files:\n{context_str or '(none attached)'}\n"
             f"{test_summary_block}\n"
@@ -384,12 +467,34 @@ class CandidateAiHarness:
                 "3. Re-run tests and inspect **Git Diff** before submitting."
             )
 
+        extra_secrets = [
+            v
+            for v in (self.settings.gemini_api_key, self.settings.antigravity_api_key)
+            if v and v.strip()
+        ]
+        scrubbed_md, scrub_events = scrub_candidate_response(
+            reply_md,
+            organizer_instructions=candidate_chat_instructions.strip(),
+            organizer_skill_md=candidate_chat_skill_md.strip(),
+            extra_secret_values=extra_secrets,
+        )
+
+        await asyncio.to_thread(
+            append_candidate_chat_turns,
+            self.settings,
+            session_id,
+            user_content=request.prompt_text,
+            assistant_content=scrubbed_md,
+            referenced_files=target_files,
+            guardrail_events=scrub_events,
+        )
+
         tokens_in = max(1, len(full_prompt.split()) * 2)
-        tokens_out = max(1, len(reply_md.split()) * 2)
+        tokens_out = max(1, len(scrubbed_md.split()) * 2)
 
         response = HarnessPromptResponse(
             mode="agent",
-            response_markdown=reply_md,
+            response_markdown=scrubbed_md,
             thoughts=thoughts,
             tool_trace=tool_trace,
             proposed_diffs=[],

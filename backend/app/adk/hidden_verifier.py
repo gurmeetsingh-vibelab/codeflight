@@ -14,8 +14,56 @@ from app.config import Settings
 from app.logging_utils import get_logger
 from app.schemas.incident import GroundTruthIncident, HiddenTestCommand
 from app.schemas.verdict import HiddenTestResult
+from app.terminal.sandbox_posix import (
+    posix_subprocess_sandbox_kwargs,
+    prepare_sandbox_dir,
+)
 
 logger = get_logger("adk.hidden_verifier", plane="PLANE_A")
+
+
+def _copy_workspace_without_escaping_symlinks(src_root: Path, dst_root: Path) -> None:
+    """Copy candidate workspace into staging while rejecting/skipping any symlink escape."""
+    resolved_root = src_root.resolve()
+    ignored_dirs = {".git", "__pycache__", ".pytest_cache"}
+    dst_root.mkdir(parents=True, exist_ok=True)
+
+    for dirpath, dirnames, filenames in os.walk(resolved_root, followlinks=False):
+        current = Path(dirpath)
+        rel_dir = current.relative_to(resolved_root)
+        # Prune ignored directories and any symlinked directories
+        kept_dirs: list[str] = []
+        for d in dirnames:
+            if d in ignored_dirs:
+                continue
+            cand_dir = current / d
+            if cand_dir.is_symlink():
+                logger.warning("Skipping symlink directory during hidden verification: %s", rel_dir / d)
+                continue
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+
+        target_dir = dst_root / rel_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for fname in filenames:
+            src_file = current / fname
+            if src_file.is_symlink():
+                try:
+                    target = src_file.resolve()
+                    if not target.is_relative_to(resolved_root):
+                        logger.warning(
+                            "Blocked escaping symlink during hidden verification: %s -> %s",
+                            rel_dir / fname,
+                            target,
+                        )
+                        continue
+                except OSError:
+                    continue
+                if not target.is_file():
+                    continue
+                shutil.copy2(target, target_dir / fname)
+            elif src_file.is_file():
+                shutil.copy2(src_file, target_dir / fname)
 
 
 def _build_safe_runner_env(staging_dir: Path) -> dict[str, str]:
@@ -31,10 +79,16 @@ def _build_safe_runner_env(staging_dir: Path) -> dict[str, str]:
 
 
 def _normalize_command(cmd: list[str]) -> list[str]:
-    """Use the active Python interpreter when a hidden test command invokes 'python'."""
-    if cmd and cmd[0] in {"python", "python3"}:
-        return [sys.executable, *cmd[1:]]
-    return list(cmd)
+    """Use active Python interpreter for python/pytest and resolve PATH binaries safely."""
+    if not cmd:
+        return []
+    head = cmd[0]
+    if head in {"python", "python3"}:
+        return [sys.executable, "-B", *cmd[1:]]
+    if head == "pytest":
+        return [sys.executable, "-B", "-m", "pytest", *cmd[1:]]
+    resolved = shutil.which(head)
+    return [resolved or head, *cmd[1:]]
 
 
 def _execute_single_command(
@@ -43,6 +97,7 @@ def _execute_single_command(
     env: dict[str, str],
 ) -> HiddenTestResult:
     start = time.perf_counter()
+    sandbox_kwargs = posix_subprocess_sandbox_kwargs()
     try:
         proc = subprocess.run(
             _normalize_command(spec.command),
@@ -53,6 +108,7 @@ def _execute_single_command(
             env=env,
             timeout=spec.timeout_seconds,
             check=False,
+            **sandbox_kwargs,
         )
         duration_ms = int((time.perf_counter() - start) * 1000)
         combined = f"{proc.stdout}\n{proc.stderr}".strip()[:4000]
@@ -61,6 +117,18 @@ def _execute_single_command(
             passed=proc.returncode == 0,
             exit_code=proc.returncode,
             output_excerpt=combined,
+            duration_ms=duration_ms,
+            must_pass=spec.must_pass,
+        )
+    except FileNotFoundError:
+        duration_ms = int((time.perf_counter() - start) * 1000)
+        return HiddenTestResult(
+            test_id=spec.test_id,
+            passed=False,
+            exit_code=127,
+            output_excerpt=(
+                f"Runtime executable '{spec.command[0]}' not found on evaluation host."
+            ),
             duration_ms=duration_ms,
             must_pass=spec.must_pass,
         )
@@ -93,13 +161,11 @@ def run_hidden_verification_suite(
 
     results: list[HiddenTestResult] = []
     with tempfile.TemporaryDirectory(prefix=f"bf-verify-{session_id[:8]}-") as tmp:
-        staging_repo = Path(tmp) / "repo"
-        shutil.copytree(
-            workspace_repo,
-            staging_repo,
-            ignore=shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache"),
-        )
-        shutil.copytree(hidden_suite_src, staging_repo / "hidden_verification_suite")
+        tmp_path = Path(tmp)
+        staging_repo = tmp_path / "repo"
+        _copy_workspace_without_escaping_symlinks(workspace_repo, staging_repo)
+        shutil.copytree(hidden_suite_src, staging_repo / "hidden_verification_suite", symlinks=False)
+        prepare_sandbox_dir(tmp_path, mode=0o700)
 
         env = _build_safe_runner_env(staging_repo)
         for cmd_spec in ground_truth.hidden_verification_commands:

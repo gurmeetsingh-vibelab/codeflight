@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -33,9 +36,25 @@ from app.ingestion.git_ops import (
     is_ephemeral_artifact_path,
 )
 from app.logging_utils import get_logger
+from app.memory.context_builder import (
+    build_organizer_turn_context,
+    compute_workspace_context_metrics,
+)
+from app.memory.manager import (
+    format_workspace_memory_for_prompt,
+    load_workspace_memory,
+    record_organizer_turn_memory,
+)
+from app.memory.schemas import WorkspaceMemoryState
+from app.organizer_agent.cancellation import AgentRunCancelledError
+from app.organizer_agent.dossier import (
+    load_or_build_assessment_dossier,
+    save_assessment_dossier,
+)
 from app.organizer_agent.history import append_agent_messages, load_agent_history
 from app.organizer_agent.schemas import (
     AgentEngineKind,
+    AgentStepCitation,
     OrganizerAgentChatRequest,
     OrganizerAgentChatResponse,
     OrganizerAgentMessage,
@@ -61,6 +80,8 @@ def _build_system_instruction(
     mode: str,
     custom_agent_instructions: str = "",
     custom_agent_skill_md: str = "",
+    memory_state: WorkspaceMemoryState | None = None,
+    live_workspace_snapshot: str = "",
 ) -> str:
     base = [
         "You are the CodeFlight Workspace Agent assisting an engineering assessment Organizer.",
@@ -80,41 +101,37 @@ def _build_system_instruction(
             [
                 "MODE: CHAT & PLAN (Read-Only).",
                 "Answer the organizer's questions clearly, brainstorm scenarios, review repository architecture, or draft step-by-step plans.",
-                "You may call read-only workspace tools (list_files, read_file, search_code) when inspecting code helps your answer.",
+                "You may call read-only tools (`list_files`, `read_file`, `search_code`, and `read_hidden_suite` to inspect currently staged Plane A answer keys, dossiers, or hidden verification tests) whenever inspecting code or staged artifacts helps your answer.",
                 "NEVER claim you edited files in Chat & Plan mode; if they want you to apply edits, tell them to switch to Coding Agent mode.",
+                "WRITING STYLE: Write crisp, editorial-quality Markdown with clear headings and scannable bullets so an organizer who did not write the code can understand your guidance at a glance.",
             ]
         )
     else:
         base.extend(
             [
                 "MODE: CODING AGENT (Full Workspace Build, Edit & Scenario Authoring).",
-                "You can inspect files, create brand-new multi-file projects from scratch (in Python, TypeScript, C++, Go, etc.), edit existing code, inject realistic non-syntax production bugs, run verification tests, and save the Candidate Problem Statement + Private Answer Key + Hidden Verification Suite.",
+                "You can inspect files (`list_files`, `read_file`, `search_code`), inspect private Plane A staged artifacts (`read_hidden_suite`), create brand-new multi-file projects from scratch (in Python, TypeScript, C++, Go, etc.), edit existing code, inject realistic non-syntax production bugs, run verification tests, and save the Candidate Problem Statement + Book-Quality Assessment Dossier + Private Answer Key + Hidden Verification Suite.",
                 "CRITICAL RULES:",
-                "1. Always inspect the workspace first using list_files() so you know what exists.",
+                "1. Always inspect the workspace first (or review the Live Workspace Snapshot below) so you know what exists.",
                 "2. Never leave syntax errors. Every source file must compile/parse cleanly.",
                 "3. STRICT ISOLATION RULE: NEVER write hidden verification tests (e.g. test_hidden_*.py, hidden_verification*) or answer keys into the candidate workspace via write_file(). Pass hidden_test_code and hidden_test_filename ONLY to save_assessment_scenario() so they remain private outside the candidate workspace.",
-                "4. NATURAL-LANGUAGE PROBLEM STATEMENT RULE: When calling save_assessment_scenario(), write `problem_statement_md`, `ticket_title`, `symptoms`, and `acceptance_criteria` in clear, realistic product/operations/engineering problem language describing customer/system impact, observed behavior, and expected outcomes — NEVER mention internal variable names, exact buggy line numbers, or code spoilers! Put code-level technical root causes strictly inside `root_cause_summary` (Organizer Answer Key).",
-                "5. Honor any Problem Statement or Assessment Guidelines already provided by the organizer and refine/expand them cleanly.",
-                "6. Finish with a concise, well-structured Markdown report to the organizer citing the exact workspace files created/modified, the scenario summary, test results, and what was saved privately as the Answer Key & Hidden Suite.",
+                "4. NATURAL-LANGUAGE PROBLEM STATEMENT RULE: When calling save_assessment_scenario(), write `problem_statement_md`, `ticket_title`, `symptoms`, and `acceptance_criteria` in clear, realistic product/operations/engineering problem language describing Context & System Overview, Reported Incident & Business Impact, Expected Outcomes & Acceptance Criteria, and Constraints — NEVER mention exact internal file paths, variable names, private identifiers, line numbers, or code spoilers! Put code-level technical root causes strictly inside `root_cause_summary` and `reference_solution_walkthrough` (Organizer-only).",
+                "5. BOOK-QUALITY ASSESSMENT DOSSIER RULE: Whenever you build a project, inject defects, or call save_assessment_scenario(), you MUST author publication-grade, richly descriptive, easy-to-read prose — clear narrative paragraphs, clean Markdown headings/bullets, zero cryptic shorthand — populating ALL dossier fields: `problem_statement_md`, `executive_overview`, `what_was_built_or_injected`, `how_candidate_is_evaluated`, `proficiency_rubric_json` (3 tiers: Foundation 0–54, Proficient 55–79, Strong / Senior 80–100 with concrete observable signals), `reference_solution_walkthrough` (root cause, canonical fix strategy, edge cases, pitfalls of naive fixes), `hidden_tests_explained` (plain-English list of what each hidden test verifies), and `file_summaries` (plain-English purpose summary for every created/modified file).",
+                "6. Honor any Problem Statement, Assessment Guidelines, Pinned Decisions, and Workspace Guardrails configured by the organizer.",
+                "7. Finish with a cleanly structured, concise, scannable Markdown summary for the organizer citing the exact workspace files created/modified, test results, and what was saved in the private Assessment Guide & Hidden Suite.",
             ]
         )
+    if live_workspace_snapshot.strip():
+        base.append(f"Live Workspace & Staged Scenario Snapshot:\n{live_workspace_snapshot.strip()}")
+    if memory_state is not None:
+        memory_block = format_workspace_memory_for_prompt(memory_state)
+        if memory_block.strip():
+            base.append(f"Workspace Memory & Guardrails:\n{memory_block}")
     if custom_agent_instructions.strip():
         base.append(f"Organizer Agent System Instructions:\n{custom_agent_instructions.strip()}")
     if custom_agent_skill_md.strip():
         base.append(f"Organizer Agent Skill Document:\n{custom_agent_skill_md.strip()}")
     return "\n\n".join(base)
-
-
-def _format_history_context(history: list[OrganizerAgentMessage], limit: int = 8) -> str:
-    if not history:
-        return ""
-    recent = history[-limit:]
-    lines = ["Recent conversation context:"]
-    for msg in recent:
-        speaker = "Organizer" if msg.role == "user" else "Workspace Agent"
-        snippet = msg.content.strip()[:600]
-        lines.append(f"- {speaker} ({msg.mode}): {snippet}")
-    return "\n".join(lines)
 
 
 def _build_gemini_tools(toolbox: StagedWorkspaceToolbox, allow_writes: bool) -> list[Any]:
@@ -132,8 +149,12 @@ def _build_gemini_tools(toolbox: StagedWorkspaceToolbox, allow_writes: bool) -> 
         """Search for a case-insensitive substring across staged workspace files."""
         return toolbox.search_code(query=query)
 
+    def read_hidden_suite(filename: str = "") -> dict[str, Any]:
+        """Organizer-only Plane A tool: list staged hidden tests/answer keys or read one file."""
+        return toolbox.read_hidden_suite(filename=filename)
+
     if not allow_writes:
-        return [list_files, read_file, search_code]
+        return [list_files, read_file, search_code, read_hidden_suite]
 
     def write_file(path: str, content: str) -> dict[str, Any]:
         """Create or overwrite a file at relative path with full UTF-8 content."""
@@ -161,12 +182,23 @@ def _build_gemini_tools(toolbox: StagedWorkspaceToolbox, allow_writes: bool) -> 
         problem_statement_md: str = "",
         hidden_test_filename: str = "test_hidden_verification.py",
         hidden_test_code: str = "",
+        hidden_test_command: str = "",
         severity: str = "SEV2",
+        executive_overview: str = "",
+        what_was_built_or_injected: str = "",
+        how_candidate_is_evaluated: str = "",
+        proficiency_rubric_json: str = "",
+        reference_solution_walkthrough: str = "",
+        hidden_tests_explained: list[str] | None = None,
+        file_summaries: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        """Commit edits and save Candidate Problem Statement, Ticket, Answer Key & Hidden Tests.
+        """Commit edits and save Candidate Problem Brief, Book-Quality Dossier, Answer Key & Hidden Tests.
 
         Write problem_statement_md, ticket_title, symptoms, and acceptance_criteria in natural
-        product/engineering problem language (no internal variable names or code spoilers).
+        product/engineering problem language (no internal file paths, variable names, or code spoilers).
+        Author rich, textbook-quality prose for executive_overview, what_was_built_or_injected,
+        how_candidate_is_evaluated, proficiency_rubric_json, reference_solution_walkthrough,
+        hidden_tests_explained, and file_summaries.
         """
         return toolbox.save_assessment_scenario(
             ticket_title=ticket_title,
@@ -178,13 +210,22 @@ def _build_gemini_tools(toolbox: StagedWorkspaceToolbox, allow_writes: bool) -> 
             expected_diagnostic_steps=expected_diagnostic_steps,
             hidden_test_filename=hidden_test_filename,
             hidden_test_code=hidden_test_code,
+            hidden_test_command=hidden_test_command,
             severity=severity,
+            executive_overview=executive_overview,
+            what_was_built_or_injected=what_was_built_or_injected,
+            how_candidate_is_evaluated=how_candidate_is_evaluated,
+            proficiency_rubric_json=proficiency_rubric_json,
+            reference_solution_walkthrough=reference_solution_walkthrough,
+            hidden_tests_explained=hidden_tests_explained,
+            file_summaries=file_summaries,
         )
 
     return [
         list_files,
         read_file,
         search_code,
+        read_hidden_suite,
         write_file,
         edit_file,
         delete_file,
@@ -193,16 +234,41 @@ def _build_gemini_tools(toolbox: StagedWorkspaceToolbox, allow_writes: bool) -> 
     ]
 
 
+def _extract_stream_chunk_text(chunk: Any) -> str | None:
+    """Safely extract text from a Gemini stream chunk without failing on tool-call-only chunks."""
+    candidates = getattr(chunk, "candidates", None)
+    if isinstance(candidates, (list, tuple)) and candidates:
+        first = candidates[0]
+        content = getattr(first, "content", None)
+        parts = getattr(content, "parts", None)
+        if isinstance(parts, (list, tuple)):
+            pieces: list[str] = []
+            for part in parts:
+                if getattr(part, "thought", False) is True:
+                    continue
+                part_text = getattr(part, "text", None)
+                if isinstance(part_text, str) and part_text:
+                    pieces.append(part_text)
+            return "".join(pieces) if pieces else None
+    try:
+        piece = getattr(chunk, "text", None)
+    except (ValueError, AttributeError):
+        return None
+    return piece if isinstance(piece, str) and piece else None
+
+
 async def _run_gemini_tool_loop(
     *,
     api_key: str,
     model: str,
     system_instruction: str,
-    user_prompt: str,
+    history_contents: list[dict[str, str]],
+    current_user_message: str,
     toolbox: StagedWorkspaceToolbox,
     allow_writes: bool,
+    on_text_delta: Callable[[str], None] | None = None,
 ) -> str | None:
-    """Invoke live Gemini with automatic multi-step function calling on StagedWorkspaceToolbox."""
+    """Invoke live Gemini via Chats.create + send_message_stream with AFC & live text deltas."""
 
     def _execute() -> str:
         from google import genai  # type: ignore[import-untyped]
@@ -210,38 +276,71 @@ async def _run_gemini_tool_loop(
 
         client = genai.Client(api_key=api_key)
         tools = _build_gemini_tools(toolbox, allow_writes=allow_writes)
-        config = types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            tools=tools,
-            automatic_function_calling=types.AutomaticFunctionCallingConfig(
-                disable=False,
-                maximum_remote_calls=12 if allow_writes else 4,
-            ),
-            temperature=0.3 if allow_writes else 0.5,
-        )
-        try:
-            response = client.models.generate_content(
-                model=model,
-                contents=user_prompt,
-                config=config,
+
+        def _make_config() -> Any:
+            return types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                tools=tools,
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(
+                    disable=False,
+                    maximum_remote_calls=12 if allow_writes else 4,
+                ),
+                temperature=0.3 if allow_writes else 0.5,
             )
+
+        prior_history: list[Any] = []
+        for turn in history_contents:
+            text_val = str(turn.get("text") or "").strip()
+            if not text_val:
+                continue
+            role_val = "model" if turn.get("role") == "model" else "user"
+            prior_history.append(
+                types.Content(
+                    role=role_val,
+                    parts=[types.Part.from_text(text=text_val)],
+                )
+            )
+        latest_user_text = current_user_message.strip()
+
+        def _stream_with_model(target_model: str) -> str:
+            chat = client.chats.create(
+                model=target_model,
+                config=_make_config(),
+                history=prior_history,
+            )
+            stream = chat.send_message_stream(latest_user_text)
+            chunks: list[str] = []
+            for chunk in stream:
+                toolbox.check_cancelled()
+                piece = _extract_stream_chunk_text(chunk)
+                if piece:
+                    chunks.append(piece)
+                    if on_text_delta is not None:
+                        try:
+                            on_text_delta(piece)
+                        except Exception as cb_exc:  # noqa: BLE001
+                            logger.debug("on_text_delta callback failed: %s", cb_exc)
+            return "".join(chunks).strip()
+
+        try:
+            return _stream_with_model(model)
+        except AgentRunCancelledError:
+            raise
         except Exception as first_exc:
-            if "NOT_FOUND" in str(first_exc) and model != "gemini-3.5-flash-lite":
+            fallback_model = "gemini-3.8-flash" if allow_writes else "gemini-3.5-flash-lite"
+            if "NOT_FOUND" in str(first_exc) and model != fallback_model:
+                toolbox.check_cancelled()
                 toolbox.record_thought(
-                    f"Model '{model}' unavailable on this API key; retrying with gemini-3.5-flash-lite"
+                    f"Model '{model}' unavailable on this API key; retrying with {fallback_model}"
                 )
-                response = client.models.generate_content(
-                    model="gemini-3.5-flash-lite",
-                    contents=user_prompt,
-                    config=config,
-                )
-            else:
-                raise
-        return (response.text or "").strip()
+                return _stream_with_model(fallback_model)
+            raise
 
     try:
         text = await asyncio.to_thread(_execute)
         return text or None
+    except AgentRunCancelledError:
+        raise
     except Exception as exc:  # noqa: BLE001
         logger.warning("Live Gemini Workspace Agent call failed (model=%s): %s", model, exc)
         toolbox.record_thought(
@@ -257,6 +356,7 @@ def _run_deterministic_blank_builder(
     user_message: str,
 ) -> str:
     """Deterministic fallback that creates a real, runnable buggy Python service + tests."""
+    toolbox.check_cancelled()
     toolbox.record_thought(
         "Workspace is empty/minimal; scaffolding a runnable service with a realistic behavioral defect",
         detail=f"Organizer prompt: {user_message}",
@@ -366,44 +466,174 @@ def test_duplicate_promo_code_cannot_be_reused() -> None:
     toolbox.write_file("tests/test_billing_ledger.py", test_code)
     test_res = toolbox.run_tests("pytest -q")
 
+    candidate_brief_md = (
+        "## Promotional Discounts Skipped on Orders Up to $100 and Single-Use Codes Replayed\n\n"
+        "### Context & System Overview\n"
+        "You are supporting the checkout pricing component of an order billing service responsible "
+        "for computing order totals in integer cents, applying promotional percentage discounts, "
+        "and enforcing single-use voucher rules across checkout transactions.\n\n"
+        "### Reported Incident & Business Impact\n"
+        "- **Missing Discounts on Standard Orders:** Customers applying valid promotional discounts "
+        "to carts totaling $100.00 or less are silently charged full retail price, generating "
+        "support escalations and billing adjustments.\n"
+        "- **Repeated Redemption of Single-Use Promotions:** Finance audits uncovered that the same "
+        "single-use promotional voucher can be redeemed multiple times within the same ledger "
+        "session, including when submitted in mixed letter casing.\n\n"
+        "### Expected Outcomes & Acceptance Criteria\n"
+        "- Valid percentage discounts must be applied accurately to every positive order total, "
+        "including orders at or below $100.00.\n"
+        "- Attempting to redeem a previously applied promotional voucher again (regardless of "
+        "leading/trailing whitespace or letter casing) must be rejected with a validation error "
+        "rather than re-applying the discount.\n"
+        "- Existing baseline sanity tests must continue passing, supplemented by regression tests "
+        "covering boundary totals and duplicate voucher attempts.\n\n"
+        "### Constraints\n"
+        "- Keep all monetary calculations in exact integer cents without floating-point rounding drift.\n"
+        "- Preserve the existing public service interface and error semantics for invalid inputs."
+    )
+
+    rubric_payload = json.dumps(
+        [
+            {
+                "level": "Foundation",
+                "score_range": "0–54",
+                "signals": [
+                    "Edits pricing logic speculatively without first writing failing boundary tests for $100.00 and sub-$100.00 orders.",
+                    "Fixes only one of the two defects (for example, removing the minimum threshold while leaving voucher replay unresolved).",
+                    "Compares voucher codes case-sensitively or forgets to normalize surrounding whitespace.",
+                    "Fails hidden verification checks or breaks baseline empty-cart / invalid-discount validation.",
+                ],
+            },
+            {
+                "level": "Proficient",
+                "score_range": "55–79",
+                "signals": [
+                    "Reproduces both defects with focused unit tests before editing the production billing service.",
+                    "Removes the erroneous threshold gate so discounts apply consistently to all positive totals.",
+                    "Enforces single-use voucher rejection with normalized casing while preserving baseline tests.",
+                    "Passes all hidden verification tests with clean, readable code changes.",
+                ],
+            },
+            {
+                "level": "Strong / Senior",
+                "score_range": "80–100",
+                "signals": [
+                    "Demonstrates disciplined scientific debugging: inspects baseline coverage gaps, isolates both invariants immediately, and verifies edge cases systematically.",
+                    "Ensures duplicate voucher checks fail cleanly before mutating ledger state and preserves integer-cent precision across boundary totals ($0.01, $100.00, $100.01).",
+                    "Adds thorough regression tests covering case/whitespace normalization, zero-discount paths, and repeated redemptions.",
+                    "Passes 100% of hidden verification checks with a surgical, zero-regression patch.",
+                ],
+            },
+        ]
+    )
+
     toolbox.save_assessment_scenario(
         ticket_title="Promo discounts silently skipped on orders <= $100 and duplicate codes accepted",
         symptoms=[
-            "Customers applying valid promo codes to orders at or below $100.00 are charged full price.",
-            "The same single-use promo code can be redeemed repeatedly on the same BillingLedger instance.",
-            f"Organizer prompt context: {user_message[:220]}",
+            "Customers applying valid promotional discounts to orders at or below $100.00 are charged full price.",
+            "The same single-use promotional voucher can be redeemed repeatedly within the same billing session.",
         ],
         acceptance_criteria=[
-            "Percentage discounts apply accurately to all positive order totals (not only totals > $100).",
-            "Re-using a promo code (case-insensitive) raises a ValueError instead of re-applying the discount.",
-            "All existing and new unit tests pass cleanly with pytest.",
+            "Percentage discounts apply accurately to all positive order totals, including orders at or below $100.00.",
+            "Re-using a promotional code (case-insensitive, ignoring whitespace) raises a validation error instead of re-applying the discount.",
+            "All existing baseline checks and new regression unit tests pass cleanly.",
         ],
         root_cause_summary=(
             "BillingLedger.calculate_total_cents gated discounts behind `subtotal > 10000` "
-            "(skipping orders <= $100) and passed through duplicate promo_code checks without raising."
+            "(silently skipping orders <= $100.00) and ignored duplicate entries in "
+            "`self._applied_promos` with a no-op `pass` instead of raising `ValueError`."
         ),
         affected_files=["src/billing_ledger.py", "tests/test_billing_ledger.py"],
+        problem_statement_md=candidate_brief_md,
         expected_diagnostic_steps=[
-            "Inspect src/billing_ledger.py and run pytest to confirm baseline sanity checks.",
-            "Write targeted boundary tests for subtotal <= 10000 and repeated promo_code redemption.",
-            "Remove the erroneous subtotal > 10000 gate and enforce case-insensitive duplicate promo rejection.",
+            "Inspect src/billing_ledger.py and run pytest to confirm the baseline sanity suite passes.",
+            "Write targeted boundary tests for subtotals at/below 10000 cents and repeated mixed-case promo redemption.",
+            "Remove the erroneous `subtotal > 10000` gate and raise `ValueError` when a normalized promo code was already applied.",
         ],
         hidden_test_filename="test_hidden_billing_ledger.py",
         hidden_test_code=hidden_test_code,
         severity="SEV2",
+        executive_overview=(
+            f"**{assessment.title}** evaluates a candidate's ability to diagnose subtle business-logic "
+            "and state-management defects inside a clean, compiling Python billing ledger service. "
+            "Because the baseline test suite passes out of the box, candidates cannot rely on compiler "
+            "errors or failing starter tests — they must read the code critically, identify missing "
+            "boundary coverage, and validate invariants around monetary totals and voucher idempotency."
+        ),
+        what_was_built_or_injected=(
+            "A self-contained Python order billing and promotional discount service was created in "
+            "`src/billing_ledger.py` alongside a passing baseline sanity suite in "
+            "`tests/test_billing_ledger.py`. Two realistic, non-syntax runtime faults were engineered:\n\n"
+            "1. **Silent Threshold Off-by-One Defect:** Discount calculation is gated behind "
+            "`subtotal > 10000`, silently charging full price on every order at or below $100.00 "
+            "even when a valid discount percentage is supplied.\n"
+            "2. **Bypassed Single-Use Voucher Deduplication:** The ledger normalizes and tracks "
+            "redeemed promotional codes in `self._applied_promos`, yet when a duplicate code is "
+            "detected it executes a no-op `pass`, permitting unlimited repeat redemptions.\n\n"
+            "Every file compiles and imports cleanly, ensuring candidates are assessed on genuine "
+            "runtime comprehension and verification rigor rather than syntax repair."
+        ),
+        how_candidate_is_evaluated=(
+            "Candidates are assessed holistically across four dimensions:\n\n"
+            "1. **Diagnostic Discipline** — Whether the candidate inspects the billing logic, spots "
+            "the baseline test blind spots, and reproduces both runtime defects before modifying code.\n"
+            "2. **Patch Quality & Precision** — Whether the fix cleanly removes the faulty subtotal "
+            "threshold and rejects duplicate normalized promo codes without disturbing input validation "
+            "or integer-cent arithmetic.\n"
+            "3. **Hidden Verification Suite** — Independent Plane A tests confirm exact $100.00 "
+            "boundary discounts, sub-$100.00 orders, and case-insensitive duplicate promo rejection.\n"
+            "4. **AI Collaboration & Verification** — Evaluates whether any AI assistance is guided "
+            "by clear hypotheses and independently verified via tests."
+        ),
+        proficiency_rubric_json=rubric_payload,
+        reference_solution_walkthrough=(
+            "### Root-Cause Walkthrough\n"
+            "Inside `src/billing_ledger.py`, `BillingLedger.calculate_total_cents()` computes the "
+            "integer-cent `subtotal` accurately, then hits two distinct logic flaws:\n"
+            "- When `promo_code` is provided, it normalizes via `promo_code.strip().upper()` and "
+            "checks `if normalized in self._applied_promos:`, but executes `pass` instead of "
+            "raising `ValueError(f'Promo code already redeemed: {normalized}')`.\n"
+            "- When applying `discount_percent`, the condition `if subtotal > 10000 and discount_percent > 0:` "
+            "incorrectly excludes all orders `<= $100.00`.\n\n"
+            "### Canonical Fix Strategy\n"
+            "1. Raise `ValueError` immediately when `normalized in self._applied_promos` (before "
+            "recording or applying any discount).\n"
+            "2. Replace `if subtotal > 10000 and discount_percent > 0:` with `if discount_percent > 0:` "
+            "so every positive subtotal receives the expected integer-cent discount.\n\n"
+            "### Edge Cases & Naive-Fix Pitfalls\n"
+            "- **Case & Whitespace Replay:** Storing raw `promo_code` without `.strip().upper()` "
+            "fails when a customer submits `'welcome25'` after `'WELCOME25'`.\n"
+            "- **Boundary-Only Patch:** Changing `>` to `>= 10000` still breaks orders below $100.00 "
+            "(for example, a $20.00 add-on order).\n"
+            "- **Blank Promo Strings:** Ensure empty/whitespace-only promo codes do not poison "
+            "`self._applied_promos`."
+        ),
+        hidden_tests_explained=[
+            "Verifies that percentage discounts apply accurately on both the exact $100.00 boundary (10,000 cents) and smaller orders (e.g., $20.00).",
+            "Verifies that redeeming the same single-use promo code a second time with different letter casing ('WELCOME25' then 'welcome25') raises a ValueError.",
+        ],
+        file_summaries={
+            "src/__init__.py": "Marks the `src` directory as a Python package for clean imports.",
+            "src/billing_ledger.py": "Core order billing and promotional discount ledger containing the two engineered runtime defects (threshold gating and duplicate promo bypass).",
+            "tests/test_billing_ledger.py": "Passing baseline sanity tests covering empty-cart handling and standard non-discounted subtotals.",
+        },
     )
 
     return (
-        "### Workspace Built & Scenario Ready\n\n"
-        "I created a runnable Python service with **2 realistic, non-syntax production bugs** "
-        "and configured the Candidate Brief, Answer Key, and Hidden Verification Suite:\n\n"
-        "- **Created** `src/billing_ledger.py` — `BillingLedger` with a boundary discount bug (`subtotal > 10000`) "
-        "and bypassed single-use `promo_code` deduplication.\n"
+        "### Workspace Built & Assessment Guide Ready\n\n"
+        "I created a runnable Python billing service with **2 realistic, non-syntax production defects** "
+        "and authored the complete **Assessment Guide** (Candidate Problem Brief, Grading Rubric, "
+        "Reference Solution Walkthrough, and Private Hidden Verification Suite):\n\n"
+        "- **Created** `src/billing_ledger.py` — Order billing ledger with an off-by-one `$100.00` "
+        "discount threshold defect and bypassed single-use promo deduplication.\n"
         "- **Created** `tests/test_billing_ledger.py` — Baseline passing sanity tests (`pytest` exit code: "
         f"`{test_res.get('exit_code', 0)}`).\n"
-        "- **Saved Hidden Suite** — `test_hidden_billing_ledger.py` validating both fixes.\n\n"
-        "> *Tip:* Configure `GEMINI_API_KEY` in `.env` to power fully custom Gemini multi-step code generation "
-        "for any prompt or language."
+        "- **Saved Private Suite & Guide** — `test_hidden_billing_ledger.py` and `assessment_dossier.json` "
+        "isolated in Plane A.\n\n"
+        "Open the **Guide** tab on the right to review the spoiler-free Candidate Brief, Rubric, and "
+        "Reference Solution.\n\n"
+        "> *Tip:* Configure `GEMINI_API_KEY` in `.env` to power live multi-turn Gemini authoring for "
+        "custom projects in any language."
     )
 
 
@@ -420,6 +650,7 @@ def _run_deterministic_existing_repo(
     if not meaningful:
         return _run_deterministic_blank_builder(toolbox, assessment, user_message)
 
+    toolbox.check_cancelled()
     toolbox.record_thought(
         "Running track-aligned scenario & defect injection across staged repository",
         detail=f"Found {len(meaningful)} project file(s).",
@@ -432,6 +663,7 @@ def _run_deterministic_existing_repo(
         task_type=assessment.task_type,
         custom_instructions=user_message,
     )
+    toolbox.check_cancelled()
     verify_repository_parses_cleanly(toolbox.repo_dir)
     commit_checkpoint(toolbox.repo_dir, message="incident-active")
 
@@ -460,6 +692,21 @@ def _run_deterministic_existing_repo(
     for path in affected:
         if path not in toolbox.files_changed:
             toolbox.files_changed.append(path)
+
+    existing_diff, existing_diff_files = get_commit_diff(toolbox.repo_dir, "HEAD~1", "HEAD")
+    synthesized_dossier = load_or_build_assessment_dossier(
+        assessment,
+        toolbox.repo_dir,
+        toolbox.ground_truth_dir,
+        incident_diff=existing_diff,
+        files_changed=list(dict.fromkeys([*existing_diff_files, *toolbox.files_changed])),
+    )
+    if synthesized_dossier is not None:
+        toolbox.latest_dossier = save_assessment_dossier(
+            toolbox.ground_truth_dir,
+            synthesized_dossier,
+        )
+
     toolbox.record_thought(
         f"Injected scenario '{ground_truth.incident_ticket.title}'",
         detail=ground_truth.root_cause_summary,
@@ -475,6 +722,32 @@ def _run_deterministic_existing_repo(
     )
 
 
+async def _await_with_cancel(
+    coro: Any,
+    cancel_event: threading.Event | None,
+    toolbox: StagedWorkspaceToolbox,
+) -> Any:
+    """Await a coroutine while polling cancel_event so mid-flight stops respond quickly."""
+    if cancel_event is None:
+        return await coro
+    toolbox.check_cancelled()
+    task = asyncio.create_task(coro)
+    try:
+        while not task.done():
+            if cancel_event.is_set():
+                task.cancel()
+                task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+                toolbox.check_cancelled()
+            done, _ = await asyncio.wait({task}, timeout=0.1)
+            if done:
+                break
+        return task.result()
+    except asyncio.CancelledError:
+        task.cancel()
+        task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+        raise
+
+
 async def run_organizer_workspace_agent(
     *,
     assessment: AssessmentConfig,
@@ -486,21 +759,43 @@ async def run_organizer_workspace_agent(
     custom_agent_instructions: str = "",
     custom_agent_skill_md: str = "",
     default_agent_model: str | None = None,
+    cancel_event: threading.Event | None = None,
+    on_step: Callable[[AgentStepCitation], None] | None = None,
+    on_text_delta: Callable[[str], None] | None = None,
 ) -> OrganizerAgentChatResponse:
     """Execute one Organizer Chat/Plan or Coding Agent turn with full cited step logging."""
     allow_writes = payload.mode == "agent"
-    resolved_model = (
-        (payload.model or "").strip()
-        or (default_agent_model or "").strip()
-        or settings.adk_default_model
-    )
+    # Multi-tier cost/quality optimization:
+    # - Coding Agent uses heavy coding model (chaos_agent config, default gemini-3.8-flash)
+    # - Chat & Plan uses lightweight fast model (gemini-3.5-flash-lite) unless explicitly overridden
+    if (payload.model or "").strip():
+        resolved_model = (payload.model or "").strip()
+    elif allow_writes:
+        resolved_model = (default_agent_model or "").strip() or "gemini-3.8-flash"
+    else:
+        resolved_model = "gemini-3.5-flash-lite"
 
-    history = load_agent_history(assessment_stage_dir)
+    history = await asyncio.to_thread(load_agent_history, assessment_stage_dir)
+    memory_state = await asyncio.to_thread(load_workspace_memory, assessment_stage_dir)
     toolbox = StagedWorkspaceToolbox(
         repo_dir=repo_dir,
         ground_truth_dir=ground_truth_dir,
         assessment=assessment,
         allow_writes=allow_writes,
+        cancel_event=cancel_event,
+        guardrails=memory_state.guardrails,
+        on_step=on_step,
+    )
+
+    assembled_ctx = await asyncio.to_thread(
+        build_organizer_turn_context,
+        assessment,
+        assessment_stage_dir,
+        repo_dir,
+        ground_truth_dir,
+        history,
+        memory_state,
+        active_editor_file=payload.active_editor_file,
     )
 
     system_instruction = _build_system_instruction(
@@ -508,76 +803,123 @@ async def run_organizer_workspace_agent(
         mode=payload.mode,
         custom_agent_instructions=custom_agent_instructions,
         custom_agent_skill_md=custom_agent_skill_md,
+        memory_state=memory_state,
+        live_workspace_snapshot=assembled_ctx.live_workspace_snapshot,
     )
-    history_ctx = _format_history_context(history)
+    current_message = payload.message.strip()
     full_prompt = (
-        f"{history_ctx}\n\nOrganizer Request:\n{payload.message.strip()}"
-        if history_ctx
-        else payload.message.strip()
+        f"{assembled_ctx.flat_history_fallback}\n\nOrganizer Request:\n{current_message}"
+        if assembled_ctx.flat_history_fallback.strip()
+        else current_message
     )
 
     api_key = sync_google_api_key_env(settings)
     engine: AgentEngineKind = "deterministic_fallback"
     reply_text: str | None = None
+    cancelled = False
+    streamed_any_delta = False
 
-    # 1. Official Antigravity SDK path (when google-antigravity is installed)
-    if is_antigravity_sdk_available(settings):
-        ag_res = await run_antigravity_agent(
-            system_instructions=system_instruction,
-            prompt=full_prompt,
-            enable_write_tools=allow_writes,
-            settings=settings,
-        )
-        if ag_res and ag_res.response_text:
-            engine = "antigravity_sdk"
-            reply_text = ag_res.response_text
-            for thought in ag_res.thoughts[:6]:
-                toolbox.record_thought("Antigravity reasoning", detail=thought)
-            for tc in ag_res.tool_calls[:12]:
-                toolbox.record_thought(f"Antigravity tool call: {tc}")
+    def _emit_delta(piece: str) -> None:
+        nonlocal streamed_any_delta
+        if not piece:
+            return
+        streamed_any_delta = True
+        if on_text_delta is not None:
+            try:
+                on_text_delta(piece)
+            except Exception as cb_exc:  # noqa: BLE001
+                logger.debug("on_text_delta callback failed: %s", cb_exc)
 
-    # 2. Live Gemini Multi-Step Tool-Calling Loop (google-genai)
-    if reply_text is None and api_key and _has_genai():
-        live_reply = await _run_gemini_tool_loop(
-            api_key=api_key,
-            model=resolved_model,
-            system_instruction=system_instruction,
-            user_prompt=full_prompt,
-            toolbox=toolbox,
-            allow_writes=allow_writes,
-        )
-        if live_reply:
-            engine = "gemini_agent_loop"
-            reply_text = live_reply
+    try:
+        toolbox.check_cancelled()
 
-    # 3. Smart Offline Deterministic Fallback
-    if reply_text is None:
-        engine = "deterministic_fallback"
-        if payload.mode == "chat":
-            listing = toolbox.list_files()
-            file_list = listing.get("files", [])
-            preview = ", ".join(f"`{f}`" for f in file_list[:10]) or "empty workspace"
-            reply_text = (
-                f"### Workspace Planning Assistant (Offline Mode)\n\n"
-                f"I inspected your staged workspace ({len(file_list)} file(s): {preview}).\n\n"
-                f"**Your question:** {payload.message.strip()}\n\n"
-                "- To have me **create files, build a project from scratch, or inject realistic bugs**, "
-                "switch the mode toggle below to **Coding Agent**.\n"
-                "- Configure `GEMINI_API_KEY` in `.env` (or Cloud Run Secret Manager) for live Gemini "
-                "planning and multi-turn architecture Q&A."
-            )
-        else:
-            reply_text = await asyncio.to_thread(
-                _run_deterministic_existing_repo,
+        # 1. Official Antigravity SDK path (when google-antigravity is installed)
+        if is_antigravity_sdk_available(settings):
+            ag_res = await _await_with_cancel(
+                run_antigravity_agent(
+                    system_instructions=system_instruction,
+                    prompt=full_prompt,
+                    enable_write_tools=allow_writes,
+                    settings=settings,
+                ),
+                cancel_event,
                 toolbox,
-                assessment,
-                settings,
-                payload.message.strip(),
             )
+            if ag_res and ag_res.response_text:
+                engine = "antigravity_sdk"
+                reply_text = ag_res.response_text
+                for thought in ag_res.thoughts[:6]:
+                    toolbox.record_thought("Antigravity reasoning", detail=thought)
+                for tc in ag_res.tool_calls[:12]:
+                    toolbox.record_thought(f"Antigravity tool call: {tc}")
+
+        # 2. Live Gemini Multi-Step Tool-Calling Loop (google-genai) with Chats.send_message_stream
+        if reply_text is None and api_key and _has_genai():
+            toolbox.check_cancelled()
+            live_reply = await _await_with_cancel(
+                _run_gemini_tool_loop(
+                    api_key=api_key,
+                    model=resolved_model,
+                    system_instruction=system_instruction,
+                    history_contents=assembled_ctx.gemini_contents,
+                    current_user_message=current_message,
+                    toolbox=toolbox,
+                    allow_writes=allow_writes,
+                    on_text_delta=_emit_delta if on_text_delta is not None else None,
+                ),
+                cancel_event,
+                toolbox,
+            )
+            if live_reply:
+                engine = "gemini_agent_loop"
+                reply_text = live_reply
+
+        # 3. Smart Offline Deterministic Fallback
+        if reply_text is None:
+            toolbox.check_cancelled()
+            engine = "deterministic_fallback"
+            if payload.mode == "chat":
+                listing = toolbox.list_files()
+                file_list = listing.get("files", [])
+                preview = ", ".join(f"`{f}`" for f in file_list[:10]) or "empty workspace"
+                reply_text = (
+                    f"### Workspace Planning Assistant (Offline Mode)\n\n"
+                    f"I inspected your staged workspace ({len(file_list)} file(s): {preview}).\n\n"
+                    f"**Your question:** {payload.message.strip()}\n\n"
+                    "- To have me **create files, build a project from scratch, or inject realistic bugs**, "
+                    "switch the mode toggle below to **Coding Agent**.\n"
+                    "- Configure `GEMINI_API_KEY` in `.env` (or Cloud Run Secret Manager) for live Gemini "
+                    "planning and multi-turn architecture Q&A."
+                )
+            else:
+                reply_text = await _await_with_cancel(
+                    asyncio.to_thread(
+                        _run_deterministic_existing_repo,
+                        toolbox,
+                        assessment,
+                        settings,
+                        payload.message.strip(),
+                    ),
+                    cancel_event,
+                    toolbox,
+                )
+
+        if reply_text and not streamed_any_delta and on_text_delta is not None:
+            _emit_delta(reply_text)
+    except AgentRunCancelledError:
+        cancelled = True
+        if not any(s.action == "CANCELLED" for s in toolbox.steps):
+            toolbox._record_step(
+                action="CANCELLED",
+                tool_name="cancellation",
+                summary="Stopped by organizer",
+                status="info",
+            )
+        reply_text = "Run stopped by organizer."
 
     # Ensure any files edited/created by the live Gemini agent are cleanly committed so diff works
     diff_text = ""
-    if allow_writes and repo_dir.is_dir() and (repo_dir / ".git").is_dir():
+    if not cancelled and allow_writes and repo_dir.is_dir() and (repo_dir / ".git").is_dir():
         await asyncio.to_thread(cleanup_ephemeral_build_artifacts, repo_dir)
         if has_uncommitted_changes(repo_dir):
             await asyncio.to_thread(commit_checkpoint, repo_dir, "agent-workspace-update")
@@ -618,6 +960,7 @@ async def run_organizer_workspace_agent(
         except (OSError, ValueError):
             pass
 
+    final_reply = reply_text or "Run stopped by organizer."
     user_turn = OrganizerAgentMessage(
         message_id=new_uuid(),
         role="user",
@@ -628,21 +971,48 @@ async def run_organizer_workspace_agent(
         message_id=new_uuid(),
         role="assistant",
         mode=payload.mode,
-        content=reply_text,
+        content=final_reply,
         engine=engine,
         model=resolved_model,
         steps=toolbox.steps,
         files_changed=toolbox.files_changed,
         scenario_updated=toolbox.scenario_updated,
+        cancelled=cancelled,
     )
-    await asyncio.to_thread(
+    updated_history = await asyncio.to_thread(
         append_agent_messages,
         assessment_stage_dir,
         [user_turn, assistant_turn],
     )
+    updated_memory = await asyncio.to_thread(
+        record_organizer_turn_memory,
+        assessment_stage_dir,
+        history=updated_history,
+        latest_steps=toolbox.steps,
+        files_changed=toolbox.files_changed,
+        api_key=api_key,
+        repo_dir=repo_dir,
+    )
+    final_metrics = await asyncio.to_thread(
+        compute_workspace_context_metrics,
+        assessment_stage_dir,
+        repo_dir,
+        updated_history,
+        updated_memory,
+    )
+    dossier = await asyncio.to_thread(
+        load_or_build_assessment_dossier,
+        assessment,
+        repo_dir,
+        ground_truth_dir,
+        incident_diff=diff_text,
+        files_changed=toolbox.files_changed,
+    )
+    if dossier is not None and not cancelled and (toolbox.scenario_updated or diff_text.strip()):
+        dossier = await asyncio.to_thread(save_assessment_dossier, ground_truth_dir, dossier)
 
     return OrganizerAgentChatResponse(
-        reply_markdown=reply_text,
+        reply_markdown=final_reply,
         mode=payload.mode,
         engine=engine,
         model=resolved_model,
@@ -651,8 +1021,11 @@ async def run_organizer_workspace_agent(
         diff_text=diff_text,
         staged_ready=True,
         scenario_injected=bool(toolbox.scenario_updated or gt_dict is not None),
+        cancelled=cancelled,
         ticket=ticket_dict,
         ground_truth=gt_dict,
         problem_statement_md=toolbox.updated_problem_statement_md,
+        dossier=dossier.model_dump(mode="json") if dossier else None,
+        context_metrics=final_metrics.model_dump(mode="json"),
         message=assistant_turn,
     )

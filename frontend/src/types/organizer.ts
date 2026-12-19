@@ -15,6 +15,70 @@ export type { TaskType };
 
 export type AssessmentStatus = "ACTIVE" | "STOPPED";
 
+export type EvaluationContext = "UNIVERSITY_EXAM" | "INDUSTRY_HIRING";
+
+export type VoiceVivaDepth = "CONCISE" | "STANDARD" | "DEEP_DIVE";
+
+export interface ScoringRubricConfig {
+  preset_id: string;
+  evaluation_context: EvaluationContext;
+  weight_patch_and_tests: number;
+  weight_root_cause: number;
+  weight_ai_collab: number;
+  weight_voice_viva: number;
+  voice_viva_separate_score: boolean;
+  pass_threshold: number;
+  require_must_pass_tests: boolean;
+}
+
+export interface ScoringBreakdown {
+  preset_id: string;
+  calibration_label: string;
+  evaluation_context: EvaluationContext;
+  applied_weights: Record<string, number>;
+  pass_threshold: number;
+  require_must_pass_tests: boolean;
+  academic_band?: string | null;
+  voice_viva_score?: number | null;
+  voice_viva_blended: boolean;
+  role_focus_notes: string[];
+}
+
+export interface ScoringPresetDefinition {
+  preset_id: string;
+  label: string;
+  evaluation_context: EvaluationContext;
+  target_levels: string[];
+  description: string;
+  rubric: ScoringRubricConfig;
+  expectations: string[];
+}
+
+export interface ScoringGuidelinesPayload {
+  overview: string;
+  anti_inflation_rules: string[];
+  presets: ScoringPresetDefinition[];
+  role_modifiers: Array<{
+    role_track: string;
+    label: string;
+    focus_summary: string;
+    weight_emphasis: string;
+  }>;
+  voice_viva_guidelines: {
+    overview: string;
+    dimensions: Array<{ name: string; description: string }>;
+    depth_modes: Array<{
+      mode: string;
+      label: string;
+      recommended_max_followups: number;
+      description: string;
+    }>;
+    separation_policy: string;
+  };
+  academic_bands: Array<{ band: string; rule: string }>;
+  hiring_bands: Array<{ band: string; rule: string }>;
+}
+
 export interface AssessmentItem {
   assessment_id: string;
   invite_code: string;
@@ -39,6 +103,13 @@ export interface AssessmentItem {
   allow_direct_coding_agent?: boolean;
   ai_prompt_budget: number | null;
   custom_instructions: string;
+  screen_observer_enabled?: boolean;
+  screen_capture_interval_seconds?: number;
+  voice_viva_enabled?: boolean;
+  voice_viva_questions?: string[];
+  voice_viva_depth?: VoiceVivaDepth;
+  voice_viva_max_followups?: number;
+  scoring_rubric?: ScoringRubricConfig | null;
   staged_ready?: boolean;
   scenario_injected?: boolean;
   created_at: string;
@@ -127,11 +198,19 @@ export interface AssessmentPolicyUpdatePayload {
   problem_statement_md?: string;
   assessment_guidelines_md?: string;
   ai_prompt_budget?: number | null;
+  screen_observer_enabled?: boolean;
+  screen_capture_interval_seconds?: number;
+  voice_viva_enabled?: boolean;
+  voice_viva_questions?: string[];
+  voice_viva_depth?: VoiceVivaDepth;
+  voice_viva_max_followups?: number;
+  scoring_rubric?: ScoringRubricConfig | null;
 }
 
 export type PlatformAgentCategory =
   | "scenario"
   | "observer"
+  | "interviewer"
   | "judge"
   | "reviewer"
   | "synthesizer";
@@ -185,6 +264,85 @@ export interface TimelineEvent {
   payload: Record<string, unknown>;
 }
 
+export type ScreenFocusState =
+  | "ON_TASK"
+  | "DOCUMENTATION"
+  | "OFF_TASK"
+  | "EXTERNAL_AI_DETECTED"
+  | "IDLE";
+
+export interface ScreenFrameObservation {
+  observation_id: string;
+  session_id: string;
+  captured_at: string;
+  source: string;
+  active_file: string | null;
+  focus_state: ScreenFocusState;
+  activity_summary: string;
+  workspace_comprehension_signal: string;
+  integrity_flags: string[];
+  confidence: number;
+  has_frame_image: boolean;
+  frame_filename: string | null;
+  engine: string;
+}
+
+export interface ScreenObservationSummary {
+  total_observations: number;
+  frame_count: number;
+  on_task_pct: number;
+  off_task_count: number;
+  integrity_flag_count: number;
+  focus_breakdown: Record<string, number>;
+  narrative_summary: string;
+  observations: ScreenFrameObservation[];
+}
+
+export interface VoiceRubricScores {
+  code_comprehension_score: number;
+  root_cause_clarity_score: number;
+  architecture_depth_score: number;
+  communication_clarity_score: number;
+  overall_score: number;
+}
+
+export interface VoiceResponseRecord {
+  response_id: string;
+  session_id: string;
+  question_index: number;
+  question_text: string;
+  submitted_at: string;
+  duration_seconds: number;
+  has_audio: boolean;
+  audio_filename: string | null;
+  audio_mime_type: string | null;
+  transcript: string;
+  scores: VoiceRubricScores;
+  strengths: string[];
+  gaps_and_followups: string[];
+  ai_follow_up_question: string;
+  is_follow_up?: boolean;
+  followup_number?: number;
+  follow_up_limit_reached?: boolean;
+  calibration_level?: string;
+  engine: string;
+}
+
+export interface VoiceVivaSummary {
+  total_questions: number;
+  answered_count: number;
+  avg_overall_score: number | null;
+  avg_code_comprehension: number | null;
+  avg_root_cause_clarity: number | null;
+  avg_architecture_depth: number | null;
+  avg_communication_clarity: number | null;
+  voice_viva_depth?: string;
+  voice_viva_max_followups?: number;
+  calibration_label?: string;
+  executive_summary: string;
+  responses: VoiceResponseRecord[];
+}
+
 export interface OrganizerReport {
   session: SessionConfig & {
     candidate_id?: string | null;
@@ -193,7 +351,8 @@ export interface OrganizerReport {
     assessment_title?: string | null;
     task_type?: TaskType | string;
   };
-  verdict: JuryVerdict | null;
+  verdict: (JuryVerdict & { scoring_breakdown?: ScoringBreakdown | null }) | null;
+  scoring_breakdown?: ScoringBreakdown | null;
   code_diff_review?: CodeDiffReview | null;
   governance_audit?: GovernanceAudit | null;
   organizer_chat_policy?: {
@@ -245,4 +404,6 @@ export interface OrganizerReport {
     lines_removed: number;
   };
   timeline: TimelineEvent[];
+  screen_observations?: ScreenObservationSummary | null;
+  voice_viva?: VoiceVivaSummary | null;
 }

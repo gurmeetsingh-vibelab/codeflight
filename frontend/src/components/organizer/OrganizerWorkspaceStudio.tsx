@@ -3,6 +3,8 @@ import Editor from "@monaco-editor/react";
 import {
   AlertCircle,
   ArrowLeft,
+  BookOpen,
+  Brain,
   Check,
   CheckCircle2,
   Copy,
@@ -20,10 +22,12 @@ import {
   RefreshCw,
   Save,
   Sparkles,
+  Terminal,
   Trash2,
   X
 } from "lucide-react";
 import {
+  AssessmentDossier,
   clearAssessmentStage,
   createAssessmentWorkspaceFolder,
   deleteAssessmentWorkspaceFile,
@@ -39,8 +43,11 @@ import {
 import { AssessmentItem } from "../../types/organizer";
 import { FileNode, GroundTruthIncident, IncidentTicket } from "../../types/schemas";
 import { VsCodeFileTree } from "../ide/VsCodeFileTree";
+import { detectMonacoLanguage } from "../../utils/languageDetect";
+import { DiffViewerPanel } from "./DiffViewerPanel";
 import { ConfirmDeleteModal } from "./LifecycleModals";
-import { WorkspaceAgentPanel } from "./WorkspaceAgentPanel";
+import { OrganizerTerminalPane } from "./OrganizerTerminalPane";
+import { RightPanelTab, WorkspaceAgentPanel } from "./WorkspaceAgentPanel";
 
 interface Props {
   assessment: AssessmentItem;
@@ -56,24 +63,7 @@ interface StudioTab {
 }
 
 function detectLanguage(path: string | null): string {
-  if (!path) return "plaintext";
-  const lower = path.toLowerCase();
-  if (lower.endsWith(".py") || lower.endsWith(".pyi")) return "python";
-  if (lower.endsWith(".yaml") || lower.endsWith(".yml")) return "yaml";
-  if (lower.endsWith(".json") || lower.endsWith(".jsonc")) return "json";
-  if (lower.endsWith(".ts") || lower.endsWith(".tsx")) return "typescript";
-  if (lower.endsWith(".js") || lower.endsWith(".jsx")) return "javascript";
-  if (lower.endsWith(".md") || lower.endsWith(".mdx")) return "markdown";
-  if (lower.endsWith(".sh") || lower.endsWith(".bash")) return "shell";
-  if (lower.endsWith(".sql")) return "sql";
-  if (lower.endsWith(".css")) return "css";
-  if (lower.endsWith(".html")) return "html";
-  if (lower.endsWith("dockerfile") || lower.includes("dockerfile.")) return "dockerfile";
-  if (lower.endsWith(".go")) return "go";
-  if (lower.endsWith(".rs")) return "rust";
-  if (lower.endsWith(".java")) return "java";
-  if (lower.endsWith(".toml") || lower.endsWith(".ini")) return "ini";
-  return "plaintext";
+  return detectMonacoLanguage(path);
 }
 
 function flattenFilePaths(nodes: FileNode[]): string[] {
@@ -119,49 +109,6 @@ function pickInitialFile(paths: string[]): string | null {
   return preferred ?? safePaths.find((p) => !p.startsWith(".")) ?? safePaths[0];
 }
 
-const UnifiedDiffViewer: React.FC<{ diffText: string; compact?: boolean }> = ({
-  diffText,
-  compact = false
-}) => {
-  if (!diffText.trim()) {
-    return (
-      <div className="p-4 text-xs text-slate-500 font-mono">
-        No committed git diff recorded yet. Ask the Workspace Agent to build or edit files, or save
-        changes in the editor.
-      </div>
-    );
-  }
-
-  const lines = diffText.split("\n");
-  return (
-    <div
-      className={`font-mono overflow-auto bg-[#fafbfc] ${
-        compact ? "text-[11px] max-h-56 rounded-xl border border-[#e4e7ec]" : "text-xs h-full"
-      }`}
-    >
-      <div className="min-w-max py-2">
-        {lines.map((line, idx) => {
-          let cls = "text-slate-700";
-          if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff --git")) {
-            cls = "bg-slate-100 text-slate-900 font-semibold";
-          } else if (line.startsWith("@@")) {
-            cls = "bg-indigo-50/80 text-indigo-700 font-medium";
-          } else if (line.startsWith("+")) {
-            cls = "bg-emerald-50 text-emerald-900";
-          } else if (line.startsWith("-")) {
-            cls = "bg-rose-50 text-rose-900";
-          }
-          return (
-            <div key={idx} className={`px-3 py-0.5 whitespace-pre ${cls}`}>
-              {line || " "}
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-};
-
 export const OrganizerWorkspaceStudio: React.FC<Props> = ({
   assessment,
   onBack,
@@ -181,6 +128,7 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
   const [filesChanged, setFilesChanged] = useState<string[]>([]);
   const [groundTruth, setGroundTruth] = useState<GroundTruthIncident | null>(null);
   const [incidentTicket, setIncidentTicket] = useState<IncidentTicket | null>(null);
+  const [dossier, setDossier] = useState<AssessmentDossier | null>(null);
   const [problemStatementMd, setProblemStatementMd] = useState<string>(
     assessment.problem_statement_md ?? ""
   );
@@ -188,9 +136,17 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
   // Toggleable & resizable sidebars
   const [leftOpen, setLeftOpen] = useState<boolean>(true);
   const [rightOpen, setRightOpen] = useState<boolean>(true);
+  const [requestedRightTab, setRequestedRightTab] = useState<{
+    tab: RightPanelTab;
+    nonce: number;
+  } | null>(null);
+  const [workspaceSyncNonce, setWorkspaceSyncNonce] = useState(0);
+  const [repoResetNonce, setRepoResetNonce] = useState(0);
   const [leftWidth, setLeftWidth] = useState<number>(264);
   const [rightWidth, setRightWidth] = useState<number>(420);
-  const [draggingPanel, setDraggingPanel] = useState<"left" | "right" | null>(null);
+  const [terminalOpen, setTerminalOpen] = useState<boolean>(false);
+  const [terminalHeight, setTerminalHeight] = useState<number>(220);
+  const [draggingPanel, setDraggingPanel] = useState<"left" | "right" | "terminal" | null>(null);
 
   const [loadingWorkspace, setLoadingWorkspace] = useState<boolean>(true);
   const [stagingAction, setStagingAction] = useState<string | null>(null);
@@ -214,6 +170,7 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
 
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const zipInputRef = useRef<HTMLInputElement | null>(null);
+  const centerPaneRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const input = folderInputRef.current;
@@ -223,7 +180,7 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
     }
   }, []);
 
-  // Drag-to-resize handlers for Left Explorer and Right Workspace Agent sidebars
+  // Drag-to-resize handlers for Left Explorer, Right Workspace Agent, and Bottom Studio Terminal
   useEffect(() => {
     if (!draggingPanel) return;
     const handleMouseMove = (e: MouseEvent) => {
@@ -231,13 +188,19 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
         setLeftWidth(Math.max(200, Math.min(420, e.clientX)));
       } else if (draggingPanel === "right") {
         setRightWidth(Math.max(320, Math.min(640, window.innerWidth - e.clientX)));
+      } else if (draggingPanel === "terminal") {
+        const rect = centerPaneRef.current?.getBoundingClientRect();
+        if (rect) {
+          const maxHeight = Math.max(140, Math.min(440, Math.floor(rect.height - 140)));
+          setTerminalHeight(Math.max(140, Math.min(maxHeight, Math.round(rect.bottom - e.clientY))));
+        }
       }
     };
     const handleMouseUp = () => setDraggingPanel(null);
     window.addEventListener("mousemove", handleMouseMove);
     window.addEventListener("mouseup", handleMouseUp);
     document.body.style.userSelect = "none";
-    document.body.style.cursor = "col-resize";
+    document.body.style.cursor = draggingPanel === "terminal" ? "row-resize" : "col-resize";
     return () => {
       window.removeEventListener("mousemove", handleMouseMove);
       window.removeEventListener("mouseup", handleMouseUp);
@@ -323,6 +286,7 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
         setFilesChanged(preview.files_changed || []);
         setGroundTruth(preview.ground_truth ?? null);
         setIncidentTicket(preview.incident_ticket ?? null);
+        setDossier(preview.dossier ?? null);
         if (preview.staged_ready !== ws.staged_ready || preview.scenario_injected !== ws.scenario_injected) {
           syncAssessmentFlags(preview.staged_ready, preview.scenario_injected);
         }
@@ -368,6 +332,7 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
       try {
         await writeAssessmentWorkspaceFile(assessment.assessment_id, target.path, target.content);
         setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, dirty: false } : t)));
+        setWorkspaceSyncNonce((n) => n + 1);
         showToast(`Saved ${target.path}`);
       } catch (err) {
         setError(err instanceof Error ? err.message : `Failed to save ${path}`);
@@ -378,7 +343,27 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
     [assessment.assessment_id, showToast]
   );
 
-  // Ctrl+S / Cmd+S keyboard shortcut
+  const refreshStudioWorkspace = useCallback(async () => {
+    await refreshTreeAndPreview(false);
+    if (tabsRef.current.length > 0) {
+      const reloaded = await Promise.all(
+        tabsRef.current.map(async (tab) => {
+          if (tab.dirty) return tab;
+          try {
+            const fresh = await readAssessmentWorkspaceFile(assessment.assessment_id, tab.path);
+            return { path: fresh.path, content: fresh.content, dirty: false };
+          } catch {
+            return tab;
+          }
+        })
+      );
+      setTabs(reloaded);
+    }
+    setWorkspaceSyncNonce((n) => n + 1);
+    showToast("Workspace files synced.");
+  }, [assessment.assessment_id, refreshTreeAndPreview, showToast]);
+
+  // Ctrl+S / Cmd+S to save, Ctrl+` to toggle Studio Terminal
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
@@ -386,6 +371,11 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
         if (activeTab && activeTab.dirty) {
           handleSave(activeTab.path);
         }
+        return;
+      }
+      if (e.ctrlKey && !e.altKey && (e.key === "`" || e.code === "Backquote")) {
+        e.preventDefault();
+        setTerminalOpen((v) => !v);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -406,6 +396,7 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
     const ws = await listAssessmentWorkspaceFiles(assessment.assessment_id);
     setFiles(ws.tree);
     syncAssessmentFlags(ws.staged_ready, ws.scenario_injected);
+    setWorkspaceSyncNonce((n) => n + 1);
     await openFile(path, true);
   };
 
@@ -413,6 +404,7 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
     await createAssessmentWorkspaceFolder(assessment.assessment_id, path);
     const ws = await listAssessmentWorkspaceFiles(assessment.assessment_id);
     setFiles(ws.tree);
+    setWorkspaceSyncNonce((n) => n + 1);
   };
 
   const handleRenameFile = async (oldPath: string, newPath: string) => {
@@ -425,6 +417,7 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
     setActivePath((curr) => (curr === oldPath ? newPath : curr));
     const ws = await listAssessmentWorkspaceFiles(assessment.assessment_id);
     setFiles(ws.tree);
+    setWorkspaceSyncNonce((n) => n + 1);
     showToast(`Renamed ${oldPath} → ${newPath}`);
   };
 
@@ -443,6 +436,7 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
     });
     const ws = await listAssessmentWorkspaceFiles(assessment.assessment_id);
     setFiles(ws.tree);
+    setWorkspaceSyncNonce((n) => n + 1);
   };
 
   const handleCloseTab = (path: string) => {
@@ -475,7 +469,9 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
       setFilesChanged([]);
       setGroundTruth(null);
       setIncidentTicket(null);
+      setDossier(null);
       syncAssessmentFlags(res.staged_ready, false);
+      setRepoResetNonce((n) => n + 1);
 
       const paths = flattenFilePaths(res.tree);
       const initial = pickInitialFile(paths);
@@ -509,7 +505,9 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
       setFilesChanged([]);
       setGroundTruth(null);
       setIncidentTicket(null);
+      setDossier(null);
       syncAssessmentFlags(res.staged_ready, false);
+      setRepoResetNonce((n) => n + 1);
 
       const paths = flattenFilePaths(res.tree);
       const initial = pickInitialFile(paths);
@@ -542,7 +540,9 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
       setFilesChanged([]);
       setGroundTruth(null);
       setIncidentTicket(null);
+      setDossier(null);
       syncAssessmentFlags(false, false);
+      setRepoResetNonce((n) => n + 1);
       setShowClearConfirm(false);
       showToast("Workspace cleared. Upload a fresh folder or create new files to begin.");
     } catch (err) {
@@ -573,6 +573,9 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
       }
       if (res.ticket) {
         setIncidentTicket(res.ticket);
+      }
+      if (res.dossier) {
+        setDossier(res.dossier);
       }
       if (res.problem_statement_md && res.problem_statement_md.trim()) {
         setProblemStatementMd(res.problem_statement_md.trim());
@@ -789,14 +792,14 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 3-Pane Studio Workbench with Toggleable & Resizable Sidebars */}
-      <div className="flex-1 flex min-h-0 relative">
+      {/* 3-Pane Studio Workbench with Toggleable & Resizable Floating Rounded Panes */}
+      <div className="flex-1 flex min-h-0 relative p-2.5 bg-[#f4f6f9]">
         {/* LEFT PANE: Toggleable & Resizable File Explorer */}
         {leftOpen ? (
           <>
             <aside
               style={{ width: `${leftWidth}px` }}
-              className="bg-white border-r border-[#e4e7ec] flex flex-col min-h-0 shrink-0"
+              className="studio-pane flex flex-col min-h-0 shrink-0"
             >
               <div className="px-3 py-2.5 border-b border-[#e4e7ec] bg-slate-50/70 space-y-2 shrink-0">
                 <div className="flex items-center justify-between gap-2">
@@ -899,24 +902,27 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
             <div
               onMouseDown={() => setDraggingPanel("left")}
               title="Drag to resize files sidebar"
-              className="w-1 cursor-col-resize bg-transparent hover:bg-indigo-400/60 active:bg-indigo-500 transition shrink-0"
-            />
+              className="group w-2 cursor-col-resize flex items-center justify-center shrink-0 select-none"
+            >
+              <div className="w-[2px] h-16 rounded-full bg-transparent group-hover:w-[3px] group-hover:h-28 group-hover:bg-indigo-400/75 transition-all" />
+            </div>
           </>
         ) : (
-          <div className="w-9 bg-slate-50 border-r border-[#e4e7ec] flex flex-col items-center py-2.5 shrink-0">
+          <div className="w-10 mr-2 studio-pane flex flex-col items-center py-2.5 shrink-0">
             <button
               type="button"
               onClick={() => setLeftOpen(true)}
               title="Show Files Sidebar"
-              className="p-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition"
+              className="p-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition"
             >
               <PanelLeftOpen className="w-4 h-4" />
             </button>
           </div>
         )}
 
-        {/* CENTER PANE: Monaco Editor + Injected Bug Git Diff Toggle */}
-        <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-white">
+        {/* CENTER PANE: Monaco Editor + Injected Bug Git Diff Toggle + Resizable Studio Terminal */}
+        <div ref={centerPaneRef} className="flex-1 flex flex-col min-w-0 min-h-0">
+          <main className="flex-1 flex flex-col min-w-0 min-h-0 studio-pane">
           {/* Tab Bar + Diff Toggle + Save */}
           <div className="h-10 flex items-center justify-between bg-slate-50 border-b border-[#e4e7ec] px-2 shrink-0">
             <div className="flex items-center overflow-x-auto h-full">
@@ -965,6 +971,20 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
             </div>
 
             <div className="flex items-center gap-1.5 pl-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setTerminalOpen((v) => !v)}
+                title="Toggle Studio Terminal (Ctrl+`)"
+                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1.5 transition ${
+                  terminalOpen
+                    ? "bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100/70"
+                    : "bg-white border-slate-200 text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                <Terminal className="w-3.5 h-3.5" />
+                Terminal
+              </button>
+
               <button
                 type="button"
                 onClick={() => setShowDiff((v) => !v)}
@@ -1021,7 +1041,7 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
             <div className="px-4 py-2 bg-slate-50 border-b border-[#e4e7ec] flex flex-wrap items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
                 <GitCompare className="w-3.5 h-3.5 text-indigo-600" />
-                <span>Workspace Unified Diff</span>
+                <span>Workspace Diff</span>
               </div>
               {filesChanged.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1040,10 +1060,14 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Editor or Unified Diff Surface */}
+          {/* Editor or Visual File-by-File Diff Surface */}
           <div className="flex-1 min-h-0">
             {showDiff ? (
-              <UnifiedDiffViewer diffText={incidentDiff} />
+              <DiffViewerPanel
+                diffText={incidentDiff}
+                fileSummaries={dossier?.modified_files_summary}
+                onOpenFile={(fp) => openFile(fp)}
+              />
             ) : activeTab ? (
               <Editor
                 height="100%"
@@ -1125,17 +1149,47 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
                   )}
 
                   <div className="text-[11px] text-slate-400">
-                    Shortcut:{" "}
+                    Shortcuts:{" "}
                     <kbd className="px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-700 font-mono">
                       Ctrl+S
                     </kbd>{" "}
-                    to save changes to the staged baseline
+                    to save ·{" "}
+                    <kbd className="px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-700 font-mono">
+                      Ctrl+`
+                    </kbd>{" "}
+                    to toggle Studio Terminal
                   </div>
                 </div>
               </div>
             )}
           </div>
-        </main>
+          </main>
+
+          {terminalOpen && (
+            <>
+              <div
+                onMouseDown={() => setDraggingPanel("terminal")}
+                title="Drag to resize Studio Terminal"
+                className="group h-2 cursor-row-resize flex items-center justify-center shrink-0 select-none"
+              >
+                <div className="h-[2px] w-16 rounded-full bg-transparent group-hover:h-[3px] group-hover:w-28 group-hover:bg-indigo-400/75 transition-all" />
+              </div>
+              <section
+                style={{ height: `${terminalHeight}px` }}
+                className="studio-pane flex flex-col min-h-0 shrink-0"
+              >
+                <OrganizerTerminalPane
+                  assessmentId={assessment.assessment_id}
+                  visible={terminalOpen}
+                  onRefreshWorkspace={() => {
+                    void refreshStudioWorkspace();
+                  }}
+                  onClose={() => setTerminalOpen(false)}
+                />
+              </section>
+            </>
+          )}
+        </div>
 
         {/* RIGHT PANE: Toggleable & Resizable Workspace Agent */}
         {rightOpen ? (
@@ -1143,22 +1197,29 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
             <div
               onMouseDown={() => setDraggingPanel("right")}
               title="Drag to resize Workspace Agent panel"
-              className="w-1 cursor-col-resize bg-transparent hover:bg-indigo-400/60 active:bg-indigo-500 transition shrink-0"
-            />
+              className="group w-2 cursor-col-resize flex items-center justify-center shrink-0 select-none"
+            >
+              <div className="w-[2px] h-16 rounded-full bg-transparent group-hover:w-[3px] group-hover:h-28 group-hover:bg-indigo-400/75 transition-all" />
+            </div>
             <aside
               style={{ width: `${rightWidth}px` }}
-              className="bg-white border-l border-[#e4e7ec] flex flex-col min-h-0 shrink-0"
+              className="studio-pane flex flex-col min-h-0 shrink-0"
             >
               <WorkspaceAgentPanel
                 assessmentId={assessment.assessment_id}
                 hasProjectFiles={allFilePaths.some(
                   (fp) => fp !== "README.md" && fp !== ".gitignore"
                 )}
+                activeEditorFile={activePath}
+                dossier={dossier}
                 problemStatementMd={problemStatementMd}
                 incidentDiff={incidentDiff}
                 filesChanged={filesChanged}
                 incidentTicket={incidentTicket}
                 groundTruth={groundTruth}
+                requestedTab={requestedRightTab}
+                workspaceSyncNonce={workspaceSyncNonce}
+                repoResetNonce={repoResetNonce}
                 onOpenFile={(fp) => openFile(fp)}
                 onOpenDiff={() => setShowDiff(true)}
                 onAgentAppliedChanges={handleAgentAppliedChanges}
@@ -1172,22 +1233,51 @@ export const OrganizerWorkspaceStudio: React.FC<Props> = ({
             </aside>
           </>
         ) : (
-          <div className="w-9 bg-slate-50 border-l border-[#e4e7ec] flex flex-col items-center py-2.5 gap-2 shrink-0">
+          <div className="w-11 ml-2 studio-pane flex flex-col items-center py-2.5 gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setRightOpen(true)}
-              title="Show Workspace Agent Panel"
-              className="p-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition"
+              title="Expand Right Sidebar"
+              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition"
             >
               <PanelRightOpen className="w-4 h-4" />
             </button>
+            <div className="w-5 h-px bg-slate-200 my-0.5" />
             <button
               type="button"
-              onClick={() => setRightOpen(true)}
-              title="Open Workspace Agent"
+              onClick={() => {
+                setRequestedRightTab({ tab: "agent", nonce: Date.now() });
+                setRightOpen(true);
+              }}
+              title="Open Agent"
               className="p-1.5 rounded-lg text-indigo-600 hover:bg-indigo-50 transition"
             >
               <Sparkles className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRequestedRightTab({ tab: "guide", nonce: Date.now() });
+                setRightOpen(true);
+              }}
+              title="Open Assessment Guide"
+              className="relative p-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition"
+            >
+              <BookOpen className="w-4 h-4" />
+              {(scenarioInjected || Boolean(dossier)) && (
+                <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRequestedRightTab({ tab: "memory", nonce: Date.now() });
+                setRightOpen(true);
+              }}
+              title="Open Memory & Guardrails"
+              className="p-1.5 rounded-lg text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 transition"
+            >
+              <Brain className="w-4 h-4" />
             </button>
           </div>
         )}

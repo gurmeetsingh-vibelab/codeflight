@@ -11,11 +11,11 @@ For immediate deployment, use **Unified Single-Service Mode** (`deploy/Dockerfil
 ```mermaid
 flowchart LR
     User["Organizer / Candidate Browser"] -->|"HTTPS + WSS (Same Origin)"| CR["Cloud Run Service: codeflight (Gen2)<br/>2 vCPU · 4 GiB RAM · timeout=3600s · session-affinity"]
-    subgraph CR["Cloud Run Container (USER control, PORT=8080)"]
+    subgraph CR["Cloud Run Container (Gen2 gVisor, PORT=8080)"]
         SPA["Static React SPA (/app/frontend_dist)"]
         API["FastAPI REST + WebSocket Gateway (/api/v1/*, /ws/terminal/*)"]
         PA["Plane A Control (/var/bugforge/control, chmod 0700)"]
-        PB["Plane B Workspaces + tmux PTY (/var/bugforge/workspaces, scrubbed env)"]
+        PB["Plane B Workspaces + Isolated tmux PTY (UID sandbox 1001, rlimits, scrubbed env)"]
     end
     API -->|"Secret Manager mount (Plane A only)"| SM["Google Secret Manager<br/>(GEMINI_API_KEY)"]
     API -->|"LLM / ADK Calls"| Gemini["Gemini API / Google ADK"]
@@ -29,7 +29,7 @@ flowchart LR
 | **WebSockets (`/ws/terminal/*`)** | Direct to FastAPI + `tmux` with `--session-affinity` & `3600s` timeout | Double-hop through nginx proxy |
 | **CORS & Auth** | Same-origin (zero CORS / IAM proxy issues) | Requires careful `Host` / SNI headers |
 | **Monthly cost** | **~50% lower** (only 1 warm instance) | Requires warm instances for both services |
-| **Two-Plane Security** | **100% preserved** (`control` user, `0700` Plane A, scrubbed PTY env) | Same |
+| **Two-Plane Security** | **100% preserved** (`0700` Plane A, `sandbox` UID 1001 for candidate PTY/tests, per-session `tmux`, proxied `bf_cand_*` tokens) | Same |
 
 > **Choose your Persistence Mode:**
 > - **Path A — Immediate Launch / Demo (`PERSISTENCE_BACKEND=local`, default):** Zero database setup. Runs SQLite + workspaces inside a single warm Gen2 Cloud Run instance (`--min-instances=1 --max-instances=1`). Best for launching **today** to test, demo, or run pilot sessions. *(Note: restarting or redeploying resets container-local disk state.)*

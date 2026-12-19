@@ -79,3 +79,21 @@ class SessionRepository(Protocol):
 
     async def reset_agent_configs(self) -> list[PlatformAgentConfig]:
         ...
+
+    async def save_organizer_memory(
+        self, assessment_id: str, payload: dict[str, object]
+    ) -> None:
+        ...
+
+    async def get_organizer_memory(self, assessment_id: str) -> dict[str, object] | None:
+        ...
+
+    async def save_organizer_history(
+        self, assessment_id: str, messages: list[dict[str, object]]
+    ) -> None:
+        ...
+
+    async def get_organizer_history(
+        self, assessment_id: str
+    ) -> list[dict[str, object]] | None:
+        ...

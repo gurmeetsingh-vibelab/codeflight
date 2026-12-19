@@ -49,7 +49,7 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("GEMINI_API_KEY", "GOOGLE_API_KEY"),
     )
     antigravity_api_key: str | None = Field(default=None, alias="ANTIGRAVITY_API_KEY")
-    adk_default_model: str = "gemini-2.5-flash"
+    adk_default_model: str = "gemini-3.5-flash"
 
     @property
     def public_api_base_url(self) -> str:

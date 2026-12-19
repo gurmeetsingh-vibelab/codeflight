@@ -5,13 +5,13 @@ export default {
   theme: {
     extend: {
       borderRadius: {
-        sm: "3px",
-        DEFAULT: "4px",
-        md: "5px",
-        lg: "6px",
-        xl: "8px",
-        "2xl": "10px",
-        "3xl": "12px"
+        sm: "6px",
+        DEFAULT: "8px",
+        md: "10px",
+        lg: "12px",
+        xl: "14px",
+        "2xl": "18px",
+        "3xl": "22px"
       }
     }
   },

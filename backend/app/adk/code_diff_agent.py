@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import importlib.util
 import json
 import re
 
 from pydantic import ValidationError
 
+from app.adk.adk_bridge import sync_google_api_key_env
 from app.chaos.antigravity_sdk import run_antigravity_agent
 from app.config import Settings
 from app.logging_utils import get_logger
@@ -32,7 +35,8 @@ _SECURITY_OR_HYGIENE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 _TEST_FILE_PATTERN = re.compile(
-    r"(^|/)tests?/|(^|/)test_[^/]+\.py$|_test\.py$|\.(spec|test)\.(ts|tsx|js|jsx)$",
+    r"(^|/)tests?/|(^|/)test_[^/]+\.py$|_test\.(py|go|cpp|cc|c|rs)$|"
+    r"Test\.(java|kt|cs)$|\.(spec|test)\.(ts|tsx|js|jsx)$|_spec\.rb$",
     re.IGNORECASE,
 )
 
@@ -49,8 +53,12 @@ def _extract_added_lines(unified_diff: str) -> list[str]:
     ]
 
 
-def _parse_live_code_diff_review(raw_text: str) -> CodeDiffReview | None:
-    """Parse JSON CodeDiffReview from an Antigravity SDK text response."""
+def _parse_live_code_diff_review(
+    raw_text: str,
+    *,
+    reviewer_label: str = "antigravity_sdk_live",
+) -> CodeDiffReview | None:
+    """Parse JSON CodeDiffReview from an Antigravity SDK or Gemini live text response."""
     cleaned = raw_text.strip()
     if not cleaned:
         return None
@@ -60,7 +68,7 @@ def _parse_live_code_diff_review(raw_text: str) -> CodeDiffReview | None:
         data = json.loads(candidate_json)
         if not isinstance(data, dict):
             return None
-        data["reviewed_by"] = "antigravity_sdk_live"
+        data["reviewed_by"] = reviewer_label
         return CodeDiffReview.model_validate(data)
     except (json.JSONDecodeError, ValidationError, ValueError, TypeError):
         return None
@@ -130,9 +138,15 @@ def _analyze_diff_deterministically(
             f"Also modified supporting source file(s): {', '.join(extra_non_test[:4])}."
         )
 
-    # 2. Test coverage added
+    # 2. Test coverage added (multi-language)
     test_files_touched = [f for f in changed if _is_test_file(f)]
-    added_test_defs = any(re.search(r"\bdef\s+test_|\bassert\b", ln) for ln in added_lines)
+    added_test_defs = any(
+        re.search(
+            r"\bdef\s+test_|\bfunc\s+Test|\b@Test\b|\[Fact\]|#\[test\]|\bTEST\s*\(|\b(it|test)\s*\(|\bassert",
+            ln,
+        )
+        for ln in added_lines
+    )
     if test_files_touched or added_test_defs:
         detail = ", ".join(test_files_touched[:3]) if test_files_touched else "inline assertions"
         strengths.append(f"Added or updated automated test coverage ({detail}).")
@@ -211,6 +225,11 @@ class CodeDiffReviewAgent:
         self.settings = settings
         self.agent_config = agent_config
         self.enabled = agent_config.enabled if agent_config is not None else True
+        self.model = (
+            agent_config.model.strip()
+            if agent_config is not None and agent_config.model.strip()
+            else settings.adk_default_model
+        )
 
     async def review(
         self,
@@ -272,14 +291,68 @@ class CodeDiffReviewAgent:
                 settings=self.settings,
             )
             if sdk_result is not None:
-                parsed = _parse_live_code_diff_review(sdk_result.response_text)
+                parsed = _parse_live_code_diff_review(
+                    sdk_result.response_text, reviewer_label="antigravity_sdk_live"
+                )
                 if parsed is not None:
                     return parsed
                 logger.warning(
-                    "Antigravity SDK code-diff review returned non-JSON output; using deterministic analyzer"
+                    "Antigravity SDK code-diff review returned non-JSON output; checking live Gemini"
                 )
         except (RuntimeError, ValueError, OSError, TimeoutError, ImportError) as exc:
-            logger.warning("Antigravity SDK code-diff review failed (%s); falling back", exc)
+            logger.warning("Antigravity SDK code-diff review failed (%s); checking live Gemini", exc)
+
+        # Live Gemini Code-Diff Review using the agent's configured heavy coding model tier
+        api_key = sync_google_api_key_env(self.settings)
+        has_genai = False
+        try:
+            has_genai = importlib.util.find_spec("google.genai") is not None
+        except ModuleNotFoundError:
+            has_genai = False
+
+        if api_key and has_genai and diff_snapshot.unified_diff.strip():
+            def _run_live_gemini_review() -> tuple[str, str]:
+                from google import genai  # type: ignore[import-untyped]
+                from google.genai import types  # type: ignore[import-untyped]
+
+                client = genai.Client(api_key=api_key)
+                cfg = types.GenerateContentConfig(
+                    system_instruction=system_instructions,
+                    response_mime_type="application/json",
+                    temperature=0.2,
+                )
+                used_model = self.model
+                try:
+                    resp = client.models.generate_content(
+                        model=used_model,
+                        contents=prompt,
+                        config=cfg,
+                    )
+                except Exception as first_exc:
+                    if "NOT_FOUND" in str(first_exc) and used_model != "gemini-3.8-flash":
+                        used_model = "gemini-3.8-flash"
+                        resp = client.models.generate_content(
+                            model=used_model,
+                            contents=prompt,
+                            config=cfg,
+                        )
+                    else:
+                        raise
+                return (resp.text or "").strip(), used_model
+
+            try:
+                raw_json, used_model = await asyncio.to_thread(_run_live_gemini_review)
+                parsed_gemini = _parse_live_code_diff_review(
+                    raw_json, reviewer_label=f"gemini_code_diff_agent ({used_model})"
+                )
+                if parsed_gemini is not None:
+                    return parsed_gemini
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Live Gemini code-diff review failed (model=%s); falling back: %s",
+                    self.model,
+                    exc,
+                )
 
         return _analyze_diff_deterministically(
             ground_truth=ground_truth,

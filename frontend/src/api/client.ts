@@ -1,4 +1,10 @@
 import {
+  CandidateVoiceQuestion,
+  CandidateVoiceQuestionsPayload,
+  CandidateVoiceQuestionsPayloadSchema,
+  CandidateVoiceResponseItem,
+  CandidateVoiceSubmitResponse,
+  CandidateVoiceSubmitResponseSchema,
   FileNode,
   FileRenameResponse,
   FileRenameResponseSchema,
@@ -11,11 +17,23 @@ import {
   RoleTrack,
   SandboxGeminiInfo,
   SandboxGeminiInfoSchema,
+  ScreenObserveResponse,
+  ScreenObserveResponseSchema,
   SessionConfig,
-  SessionConfigSchema
+  SessionConfigSchema,
+  VoiceVivaDepth
 } from "../types/schemas";
 
-export type { FileRenameResponse, SandboxGeminiInfo };
+export type {
+  CandidateVoiceQuestion,
+  CandidateVoiceQuestionsPayload,
+  CandidateVoiceResponseItem,
+  CandidateVoiceSubmitResponse,
+  FileRenameResponse,
+  SandboxGeminiInfo,
+  ScreenObserveResponse,
+  VoiceVivaDepth
+};
 
 const API_BASE = "";
 
@@ -23,6 +41,28 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${url}`, {
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     ...init
+  });
+  if (!res.ok) {
+    const rawText = await res.text();
+    if (res.status === 501 || rawText.includes("<!DOCTYPE HTML>")) {
+      throw new Error(
+        `Backend API returned HTTP ${res.status}. Make sure the CodeFlight FastAPI server (uvicorn app.main:app) is running on the configured port.`
+      );
+    }
+    throw new Error(`HTTP ${res.status}: ${rawText}`);
+  }
+  return (await res.json()) as T;
+}
+
+async function requestFormData<T>(
+  url: string,
+  formData: FormData,
+  signal?: AbortSignal
+): Promise<T> {
+  const res = await fetch(`${API_BASE}${url}`, {
+    method: "POST",
+    body: formData,
+    signal
   });
   if (!res.ok) {
     const rawText = await res.text();
@@ -165,6 +205,25 @@ export interface HarnessResponseData {
   remaining_prompts: number | null;
 }
 
+export interface HarnessHistoryTurn {
+  turn_id: string;
+  role: "user" | "assistant";
+  content: string;
+  created_at: string;
+  cancelled?: boolean;
+}
+
+export async function getHarnessHistory(
+  sessionId: string,
+  signal?: AbortSignal
+): Promise<HarnessHistoryTurn[]> {
+  const raw = await requestJson<{ turns: HarnessHistoryTurn[] }>(
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/harness/history`,
+    { signal }
+  );
+  return raw.turns ?? [];
+}
+
 export async function promptHarness(
   sessionId: string,
   payload: {
@@ -172,11 +231,13 @@ export async function promptHarness(
     mode: "chat" | "agent";
     referenced_files: string[];
     run_tests_tool?: boolean;
-  }
+  },
+  signal?: AbortSignal
 ): Promise<HarnessResponseData> {
-  return requestJson(`/api/v1/sessions/${sessionId}/harness/prompt`, {
+  return requestJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/harness/prompt`, {
     method: "POST",
-    body: JSON.stringify(payload)
+    body: JSON.stringify(payload),
+    signal
   });
 }
 
@@ -218,4 +279,83 @@ export async function submitSession(sessionId: string): Promise<{ verdict_id: st
 export async function getVerdict(sessionId: string): Promise<JuryVerdict> {
   const raw = await requestJson<unknown>(`/api/v1/sessions/${sessionId}/verdict`);
   return JuryVerdictSchema.parse(raw);
+}
+
+export async function sendScreenObservation(
+  sessionId: string,
+  payload: {
+    frame?: Blob | null;
+    source: "SCREEN_CAPTURE" | "VISIBILITY_EVENT" | "WORKSPACE_SNAPSHOT";
+    active_file?: string | null;
+    visibility_state?: string | null;
+    note?: string | null;
+  }
+): Promise<ScreenObserveResponse> {
+  const formData = new FormData();
+  formData.append("source", payload.source);
+  if (payload.active_file != null) {
+    formData.append("active_file", payload.active_file);
+  }
+  if (payload.visibility_state != null) {
+    formData.append("visibility_state", payload.visibility_state);
+  }
+  if (payload.note != null) {
+    formData.append("note", payload.note);
+  }
+  if (payload.frame) {
+    formData.append("frame", payload.frame, "screen.jpg");
+  }
+
+  const raw = await requestFormData<unknown>(
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/screen/observe`,
+    formData
+  );
+  return ScreenObserveResponseSchema.parse(raw);
+}
+
+export async function getVoiceVivaQuestions(
+  sessionId: string
+): Promise<CandidateVoiceQuestionsPayload> {
+  const raw = await requestJson<unknown>(
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/voice/questions`
+  );
+  return CandidateVoiceQuestionsPayloadSchema.parse(raw);
+}
+
+export async function submitVoiceVivaResponse(
+  sessionId: string,
+  payload: {
+    question_index: number;
+    question_text: string;
+    transcript_hint: string;
+    duration_seconds: number;
+    audio?: Blob | null;
+    audio_filename?: string;
+    is_follow_up?: boolean;
+  }
+): Promise<CandidateVoiceSubmitResponse> {
+  const formData = new FormData();
+  formData.append("question_index", String(payload.question_index));
+  formData.append("question_text", payload.question_text);
+  formData.append("transcript_hint", payload.transcript_hint);
+  formData.append("duration_seconds", String(payload.duration_seconds));
+  formData.append("is_follow_up", payload.is_follow_up ? "true" : "false");
+
+  if (payload.audio) {
+    const inferredExt = payload.audio.type.includes("mp4")
+      ? "m4a"
+      : payload.audio.type.includes("ogg")
+      ? "ogg"
+      : payload.audio.type.includes("wav")
+      ? "wav"
+      : "webm";
+    const filename = payload.audio_filename || `voice-response.${inferredExt}`;
+    formData.append("audio", payload.audio, filename);
+  }
+
+  const raw = await requestFormData<unknown>(
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/voice/responses`,
+    formData
+  );
+  return CandidateVoiceSubmitResponseSchema.parse(raw);
 }

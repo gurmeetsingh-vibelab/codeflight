@@ -59,7 +59,28 @@ def build_scrubbed_pty_env(
         "PYTHONUNBUFFERED": "1",
     }
     if candidate_api_key and candidate_api_key.strip():
-        env["CANDIDATE_GEMINI_API_KEY"] = candidate_api_key.strip()
+        cleaned_cand_key = candidate_api_key.strip()
+        # Defense-in-depth: NEVER export raw upstream Google/Gemini API keys into Plane B PTYs.
+        # Only opaque per-session proxy tokens (`bf_cand_...`) are allowed in candidate terminals.
+        if cleaned_cand_key.startswith("bf_cand_"):
+            env["CANDIDATE_GEMINI_API_KEY"] = cleaned_cand_key
+    safe_keys = SAFE_WINDOWS_VARS if os.name == "nt" else SAFE_POSIX_VARS
+    for key in safe_keys:
+        if key in os.environ:
+            env[key] = os.environ[key]
+    env["PATH"] = _prepend_python_bin_to_path(env.get("PATH", ""))
+    return env
+
+
+def build_safe_subprocess_env(workspace_dir: Path) -> dict[str, str]:
+    """Construct a secret-free allowlist environment for running tests on untrusted repos."""
+    env: dict[str, str] = {
+        "PYTHONPATH": str(workspace_dir),
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "HOME": str(workspace_dir),
+    }
     safe_keys = SAFE_WINDOWS_VARS if os.name == "nt" else SAFE_POSIX_VARS
     for key in safe_keys:
         if key in os.environ:

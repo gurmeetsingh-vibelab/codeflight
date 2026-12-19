@@ -5,8 +5,12 @@ from __future__ import annotations
 import asyncio
 import inspect
 import io
+import json
 import stat
+import threading
 import zipfile
+from collections.abc import AsyncIterator
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import Annotated
 
@@ -20,6 +24,7 @@ from fastapi import (
     Request,
     UploadFile,
 )
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.api.deps import get_app_settings, get_repo
@@ -38,14 +43,37 @@ from app.ingestion import (
     reset_to_baseline_commit,
 )
 from app.logging_utils import get_logger
+from app.memory import (
+    WorkspaceGuardrails,
+    WorkspaceMemoryState,
+    WorkspaceMemoryUpdateRequest,
+    compute_workspace_context_metrics,
+    load_workspace_memory,
+    reconcile_workspace_memory_with_repo,
+    reset_workspace_memory,
+    save_workspace_memory,
+    update_workspace_memory,
+    workspace_memory_path,
+)
 from app.middleware import resolve_jailed_path
 from app.organizer_agent import (
+    AgentStepCitation,
+    OrganizerAgentCancelRequest,
     OrganizerAgentChatRequest,
+    OrganizerAgentChatResponse,
+    OrganizerAgentMessage,
     clear_agent_history,
+    history_file_path,
     load_agent_history,
+    load_or_build_assessment_dossier,
+    run_cancellation_registry,
     run_organizer_workspace_agent,
+    save_agent_history,
+    save_assessment_dossier,
 )
+from app.persistence.base import SessionRepository
 from app.schemas.assessment import AssessmentConfig
+from app.schemas.common import new_uuid
 from app.schemas.incident import GroundTruthIncident
 
 logger = get_logger("api.organizer_workspace", plane="PLANE_A")
@@ -279,6 +307,69 @@ def _load_staged_ground_truth(gt_dir: Path) -> GroundTruthIncident | None:
     return GroundTruthIncident.model_validate_json(gt_file.read_text(encoding="utf-8"))
 
 
+async def _hydrate_organizer_memory(
+    repo: SessionRepository,
+    assessment_id: str,
+    stage_dir: Path,
+) -> WorkspaceMemoryState:
+    """Load Plane A workspace memory, hydrating from Cloud Run repository if local file is missing."""
+    mem_path = workspace_memory_path(stage_dir)
+    if mem_path.is_file():
+        return await asyncio.to_thread(load_workspace_memory, stage_dir)
+    stored = await repo.get_organizer_memory(assessment_id)
+    if stored is not None:
+        try:
+            state = WorkspaceMemoryState.model_validate(stored)
+        except ValueError:
+            state = WorkspaceMemoryState()
+        return await asyncio.to_thread(save_workspace_memory, stage_dir, state)
+    return WorkspaceMemoryState()
+
+
+async def _mirror_organizer_memory(
+    repo: SessionRepository,
+    assessment_id: str,
+    state: WorkspaceMemoryState,
+) -> None:
+    """Mirror Plane A workspace memory to the persistence repository for Cloud Run durability."""
+    await repo.save_organizer_memory(assessment_id, state.model_dump(mode="json"))
+
+
+async def _hydrate_organizer_history(
+    repo: SessionRepository,
+    assessment_id: str,
+    stage_dir: Path,
+) -> list[OrganizerAgentMessage]:
+    """Load Plane A agent chat history, hydrating from repository if local file is missing."""
+    hist_path = history_file_path(stage_dir)
+    if hist_path.is_file():
+        return await asyncio.to_thread(load_agent_history, stage_dir)
+    stored = await repo.get_organizer_history(assessment_id)
+    if stored is not None:
+        hydrated: list[OrganizerAgentMessage] = []
+        for item in stored:
+            try:
+                hydrated.append(OrganizerAgentMessage.model_validate(item))
+            except ValueError:
+                continue
+        if hydrated:
+            await asyncio.to_thread(save_agent_history, stage_dir, hydrated)
+        return hydrated
+    return []
+
+
+async def _mirror_organizer_history(
+    repo: SessionRepository,
+    assessment_id: str,
+    messages: list[OrganizerAgentMessage],
+) -> None:
+    """Mirror Plane A agent chat history to the persistence repository for Cloud Run durability."""
+    await repo.save_organizer_history(
+        assessment_id,
+        [m.model_dump(mode="json") for m in messages],
+    )
+
+
 @router.post("/stage/init")
 async def init_staged_workspace(assessment_id: str, request: Request) -> dict[str, object]:
     """Initialize/clone an assessment repository into the Organizer's Plane A staged workspace."""
@@ -286,8 +377,11 @@ async def init_staged_workspace(assessment_id: str, request: Request) -> dict[st
     settings = get_app_settings(request)
     repo = get_repo(request)
 
+    stage_dir = staged_assessment_dir(settings, assessment_id)
     repo_dir = staged_repo_dir(settings, assessment_id)
     gt_dir = staged_ground_truth_dir(settings, assessment_id)
+
+    await _hydrate_organizer_memory(repo, assessment_id, stage_dir)
 
     try:
         await asyncio.to_thread(remove_tree_safely, gt_dir)
@@ -302,6 +396,16 @@ async def init_staged_workspace(assessment_id: str, request: Request) -> dict[st
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (IngestionError, GitOperationError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    reconciled_mem = await asyncio.to_thread(
+        reconcile_workspace_memory_with_repo,
+        stage_dir,
+        repo_dir,
+        repo_replaced=True,
+    )
+    await asyncio.to_thread(clear_agent_history, stage_dir)
+    await _mirror_organizer_memory(repo, assessment_id, reconciled_mem)
+    await _mirror_organizer_history(repo, assessment_id, [])
 
     assessment.staged_ready = True
     assessment.scenario_injected = False
@@ -371,8 +475,11 @@ async def upload_staged_workspace(
 
     validated_entries = _strip_common_top_level_dir(validated_entries)
 
+    stage_dir = staged_assessment_dir(settings, assessment_id)
     repo_dir = staged_repo_dir(settings, assessment_id)
     gt_dir = staged_ground_truth_dir(settings, assessment_id)
+
+    await _hydrate_organizer_memory(repo, assessment_id, stage_dir)
 
     try:
         await asyncio.to_thread(remove_tree_safely, gt_dir)
@@ -381,6 +488,16 @@ async def upload_staged_workspace(
         )
     except GitOperationError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    reconciled_mem = await asyncio.to_thread(
+        reconcile_workspace_memory_with_repo,
+        stage_dir,
+        repo_dir,
+        repo_replaced=True,
+    )
+    await asyncio.to_thread(clear_agent_history, stage_dir)
+    await _mirror_organizer_memory(repo, assessment_id, reconciled_mem)
+    await _mirror_organizer_history(repo, assessment_id, [])
 
     assessment.staged_ready = True
     assessment.scenario_injected = False
@@ -403,7 +520,26 @@ async def clear_staged_workspace(assessment_id: str, request: Request) -> dict[s
     repo = get_repo(request)
 
     stage_dir = staged_assessment_dir(settings, assessment_id)
+    repo_dir = staged_repo_dir(settings, assessment_id)
+
+    # Preserve organizer pinned decisions & guardrails across stage clears
+    await _hydrate_organizer_memory(repo, assessment_id, stage_dir)
+    reconciled_mem = await asyncio.to_thread(
+        reconcile_workspace_memory_with_repo,
+        stage_dir,
+        repo_dir,
+        repo_replaced=True,
+    )
     await asyncio.to_thread(remove_tree_safely, stage_dir)
+
+    has_custom_rules = bool(reconciled_mem.pinned_decisions) or (
+        reconciled_mem.guardrails != WorkspaceGuardrails()
+    )
+    if has_custom_rules:
+        await asyncio.to_thread(save_workspace_memory, stage_dir, reconciled_mem)
+
+    await _mirror_organizer_memory(repo, assessment_id, reconciled_mem)
+    await _mirror_organizer_history(repo, assessment_id, [])
 
     assessment.staged_ready = False
     assessment.scenario_injected = False
@@ -471,7 +607,10 @@ async def write_staged_workspace_file(
     assessment = await _get_assessment_or_404(assessment_id, request)
     settings = get_app_settings(request)
     repo = get_repo(request)
+    stage_dir = staged_assessment_dir(settings, assessment_id)
     repo_dir = staged_repo_dir(settings, assessment_id)
+
+    await _hydrate_organizer_memory(repo, assessment_id, stage_dir)
 
     if not repo_dir.is_dir():
         repo_dir.mkdir(parents=True, exist_ok=True)
@@ -497,6 +636,14 @@ async def write_staged_workspace_file(
     if not assessment.staged_ready:
         assessment.staged_ready = True
         await repo.save_assessment(assessment)
+
+    reconciled_mem = await asyncio.to_thread(
+        reconcile_workspace_memory_with_repo,
+        stage_dir,
+        repo_dir,
+        edited_file=rel,
+    )
+    await _mirror_organizer_memory(repo, assessment_id, reconciled_mem)
 
     return {"path": rel, "content": payload.content}
 
@@ -541,9 +688,13 @@ async def delete_staged_workspace_file(
     """Delete a file or folder inside the Organizer's staged repository."""
     assessment = await _get_assessment_or_404(assessment_id, request)
     settings = get_app_settings(request)
+    repo = get_repo(request)
+    stage_dir = staged_assessment_dir(settings, assessment_id)
     repo_dir = staged_repo_dir(settings, assessment_id)
     if not repo_dir.is_dir():
         raise HTTPException(status_code=404, detail="Staged workspace has not been initialized")
+
+    await _hydrate_organizer_memory(repo, assessment_id, stage_dir)
 
     root = repo_dir.resolve()
     target = _resolve_staged_path(repo_dir, path)
@@ -564,6 +715,14 @@ async def delete_staged_workspace_file(
         and await asyncio.to_thread(has_uncommitted_changes, repo_dir)
     ):
         await asyncio.to_thread(commit_checkpoint, repo_dir, "baseline-clean")
+
+    reconciled_mem = await asyncio.to_thread(
+        reconcile_workspace_memory_with_repo,
+        stage_dir,
+        repo_dir,
+        deleted_path=rel,
+    )
+    await _mirror_organizer_memory(repo, assessment_id, reconciled_mem)
 
     return {"path": rel, "deleted": True}
 
@@ -661,6 +820,17 @@ async def inject_staged_scenario(
     assessment.scenario_injected = True
     await repo.save_assessment(assessment)
 
+    dossier = await asyncio.to_thread(
+        load_or_build_assessment_dossier,
+        assessment,
+        repo_dir,
+        gt_dir,
+        incident_diff=incident_diff,
+        files_changed=files_changed,
+    )
+    if dossier is not None:
+        dossier = await asyncio.to_thread(save_assessment_dossier, gt_dir, dossier)
+
     logger.info(
         "Staged scenario injected for assessment=%s commit=%s files=%d",
         assessment_id,
@@ -675,12 +845,13 @@ async def inject_staged_scenario(
         "files_changed": files_changed,
         "ground_truth": ground_truth.model_dump(mode="json"),
         "incident_ticket": ground_truth.incident_ticket.model_dump(mode="json"),
+        "dossier": dossier.model_dump(mode="json") if dossier else None,
     }
 
 
 @router.get("/stage/preview")
 async def get_staged_preview(assessment_id: str, request: Request) -> dict[str, object]:
-    """Return the current Organizer staged snapshot, diff, ground truth, and candidate ticket."""
+    """Return the current Organizer staged snapshot, diff, ground truth, ticket, and dossier."""
     assessment = await _get_assessment_or_404(assessment_id, request)
     settings = get_app_settings(request)
 
@@ -698,6 +869,15 @@ async def get_staged_preview(assessment_id: str, request: Request) -> dict[str, 
             get_commit_diff, repo_dir, "HEAD~1", "HEAD"
         )
 
+    dossier = await asyncio.to_thread(
+        load_or_build_assessment_dossier,
+        assessment,
+        repo_dir,
+        gt_dir,
+        incident_diff=incident_diff,
+        files_changed=files_changed,
+    )
+
     return {
         "staged_ready": bool(assessment.staged_ready and repo_exists),
         "scenario_injected": injected,
@@ -707,6 +887,7 @@ async def get_staged_preview(assessment_id: str, request: Request) -> dict[str, 
         "incident_ticket": (
             ground_truth.incident_ticket.model_dump(mode="json") if ground_truth else None
         ),
+        "dossier": dossier.model_dump(mode="json") if dossier else None,
     }
 
 
@@ -718,8 +899,9 @@ async def get_workspace_agent_history(
     """Return persisted Organizer Workspace Agent chat & cited step history."""
     await _get_assessment_or_404(assessment_id, request)
     settings = get_app_settings(request)
+    repo = get_repo(request)
     stage_dir = staged_assessment_dir(settings, assessment_id)
-    messages = await asyncio.to_thread(load_agent_history, stage_dir)
+    messages = await _hydrate_organizer_history(repo, assessment_id, stage_dir)
     return {"messages": [m.model_dump(mode="json") for m in messages]}
 
 
@@ -731,9 +913,197 @@ async def delete_workspace_agent_history(
     """Clear persisted Organizer Workspace Agent conversation history."""
     await _get_assessment_or_404(assessment_id, request)
     settings = get_app_settings(request)
+    repo = get_repo(request)
     stage_dir = staged_assessment_dir(settings, assessment_id)
     await asyncio.to_thread(clear_agent_history, stage_dir)
+    await _mirror_organizer_history(repo, assessment_id, [])
     return {"cleared": True}
+
+
+@router.get("/agent/memory")
+async def get_workspace_agent_memory(
+    assessment_id: str,
+    request: Request,
+) -> dict[str, object]:
+    """Return Plane A Workspace Agent memory, active files, pinned decisions, guardrails & metrics."""
+    await _get_assessment_or_404(assessment_id, request)
+    settings = get_app_settings(request)
+    repo = get_repo(request)
+    stage_dir = staged_assessment_dir(settings, assessment_id)
+    repo_dir = staged_repo_dir(settings, assessment_id)
+    memory = await _hydrate_organizer_memory(repo, assessment_id, stage_dir)
+    history = await _hydrate_organizer_history(repo, assessment_id, stage_dir)
+    metrics = await asyncio.to_thread(
+        compute_workspace_context_metrics,
+        stage_dir,
+        repo_dir,
+        history,
+        memory,
+    )
+    return {
+        "memory": memory.model_dump(mode="json"),
+        "metrics": metrics.model_dump(mode="json"),
+    }
+
+
+@router.put("/agent/memory")
+async def put_workspace_agent_memory(
+    assessment_id: str,
+    payload: WorkspaceMemoryUpdateRequest,
+    request: Request,
+) -> dict[str, object]:
+    """Update Plane A Organizer Workspace Agent rolling summary, decisions & guardrails."""
+    await _get_assessment_or_404(assessment_id, request)
+    settings = get_app_settings(request)
+    repo = get_repo(request)
+    stage_dir = staged_assessment_dir(settings, assessment_id)
+    repo_dir = staged_repo_dir(settings, assessment_id)
+    await _hydrate_organizer_memory(repo, assessment_id, stage_dir)
+    memory = await asyncio.to_thread(update_workspace_memory, stage_dir, payload)
+    await _mirror_organizer_memory(repo, assessment_id, memory)
+    history = await _hydrate_organizer_history(repo, assessment_id, stage_dir)
+    metrics = await asyncio.to_thread(
+        compute_workspace_context_metrics,
+        stage_dir,
+        repo_dir,
+        history,
+        memory,
+    )
+    return {
+        "memory": memory.model_dump(mode="json"),
+        "metrics": metrics.model_dump(mode="json"),
+    }
+
+
+@router.delete("/agent/memory")
+async def delete_workspace_agent_memory(
+    assessment_id: str,
+    request: Request,
+) -> dict[str, object]:
+    """Reset Plane A Organizer Workspace Agent memory & guardrails to defaults."""
+    await _get_assessment_or_404(assessment_id, request)
+    settings = get_app_settings(request)
+    repo = get_repo(request)
+    stage_dir = staged_assessment_dir(settings, assessment_id)
+    repo_dir = staged_repo_dir(settings, assessment_id)
+    memory = await asyncio.to_thread(reset_workspace_memory, stage_dir)
+    await _mirror_organizer_memory(repo, assessment_id, memory)
+    history = await _hydrate_organizer_history(repo, assessment_id, stage_dir)
+    metrics = await asyncio.to_thread(
+        compute_workspace_context_metrics,
+        stage_dir,
+        repo_dir,
+        history,
+        memory,
+    )
+    return {
+        "reset": True,
+        "memory": memory.model_dump(mode="json"),
+        "metrics": metrics.model_dump(mode="json"),
+    }
+
+
+@router.post("/agent/cancel")
+async def cancel_workspace_agent_run(
+    assessment_id: str,
+    request: Request,
+    payload: Annotated[OrganizerAgentCancelRequest | None, Body()] = None,
+) -> dict[str, object]:
+    """Cooperatively stop an active Organizer Workspace Agent run."""
+    await _get_assessment_or_404(assessment_id, request)
+    run_id = payload.run_id if payload else None
+    cancelled = run_cancellation_registry.cancel_run(assessment_id, run_id)
+    return {"cancelled": cancelled, "assessment_id": assessment_id}
+
+
+async def _prepare_workspace_agent_turn(
+    assessment_id: str,
+    request: Request,
+) -> tuple[
+    AssessmentConfig,
+    Settings,
+    SessionRepository,
+    Path,
+    Path,
+    Path,
+    str,
+    str,
+    str | None,
+]:
+    """Validate assessment, hydrate Plane A state, ensure staged repo exists, and load chaos_agent config."""
+    assessment = await _get_assessment_or_404(assessment_id, request)
+    settings = get_app_settings(request)
+    repo = get_repo(request)
+
+    stage_dir = staged_assessment_dir(settings, assessment_id)
+    repo_dir = staged_repo_dir(settings, assessment_id)
+    gt_dir = staged_ground_truth_dir(settings, assessment_id)
+
+    # Hydrate Plane A memory & history from Cloud Run repository if local disk is cold
+    await _hydrate_organizer_memory(repo, assessment_id, stage_dir)
+    await _hydrate_organizer_history(repo, assessment_id, stage_dir)
+
+    # Auto-initialize empty workspace if needed so the Coding Agent can immediately build files
+    if not repo_dir.is_dir():
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(initialize_clean_baseline, repo_dir)
+        assessment.staged_ready = True
+        await repo.save_assessment(assessment)
+
+    # Pull Organizer's configured Workspace Coding/Scenario Agent instructions from Agent Studio
+    chaos_cfg = None
+    try:
+        agents = await repo.list_agent_configs()
+        chaos_cfg = next((a for a in agents if a.agent_id == "chaos_agent"), None)
+    except Exception:  # noqa: BLE001
+        chaos_cfg = None
+
+    return (
+        assessment,
+        settings,
+        repo,
+        stage_dir,
+        repo_dir,
+        gt_dir,
+        chaos_cfg.system_instructions if chaos_cfg else "",
+        chaos_cfg.skill_markdown if chaos_cfg else "",
+        chaos_cfg.model if chaos_cfg else None,
+    )
+
+
+async def _finalize_workspace_agent_turn(
+    *,
+    assessment: AssessmentConfig,
+    repo: SessionRepository,
+    stage_dir: Path,
+    repo_dir: Path,
+    result: OrganizerAgentChatResponse,
+) -> dict[str, object]:
+    """Persist assessment flags, mirror Plane A memory/history, and attach refreshed workspace tree."""
+    assessment_dirty = False
+    if result.staged_ready and not assessment.staged_ready:
+        assessment.staged_ready = True
+        assessment_dirty = True
+    if not result.cancelled and result.scenario_injected and not assessment.scenario_injected:
+        assessment.scenario_injected = True
+        assessment_dirty = True
+    if not result.cancelled and result.problem_statement_md and result.problem_statement_md.strip():
+        assessment.problem_statement_md = result.problem_statement_md.strip()
+        assessment_dirty = True
+    if assessment_dirty:
+        await repo.save_assessment(assessment)
+
+    # Mirror updated memory & chat history to persistence repository for Cloud Run parity
+    latest_memory = await asyncio.to_thread(load_workspace_memory, stage_dir)
+    latest_history = await asyncio.to_thread(load_agent_history, stage_dir)
+    await _mirror_organizer_memory(repo, assessment.assessment_id, latest_memory)
+    await _mirror_organizer_history(repo, assessment.assessment_id, latest_history)
+
+    tree = _build_file_tree(repo_dir, repo_dir) if repo_dir.is_dir() else []
+    return {
+        **result.model_dump(mode="json"),
+        "tree": tree,
+    }
 
 
 @router.post("/agent/chat")
@@ -743,56 +1113,181 @@ async def chat_with_workspace_agent(
     request: Request,
 ) -> dict[str, object]:
     """Talk to or task the Organizer Workspace Agent (Chat/Plan or autonomous Coding Agent)."""
-    assessment = await _get_assessment_or_404(assessment_id, request)
-    settings = get_app_settings(request)
-    repo = get_repo(request)
+    (
+        assessment,
+        settings,
+        repo,
+        stage_dir,
+        repo_dir,
+        gt_dir,
+        custom_instructions,
+        custom_skill_md,
+        default_agent_model,
+    ) = await _prepare_workspace_agent_turn(assessment_id, request)
 
-    stage_dir = staged_assessment_dir(settings, assessment_id)
-    repo_dir = staged_repo_dir(settings, assessment_id)
-    gt_dir = staged_ground_truth_dir(settings, assessment_id)
+    run_id = (payload.run_id or "").strip() or new_uuid()
+    cancel_event = run_cancellation_registry.register_run(assessment_id, run_id)
 
-    # Auto-initialize empty workspace if needed so the Coding Agent can immediately build files
-    if not repo_dir.is_dir():
-        repo_dir.mkdir(parents=True, exist_ok=True)
-        await asyncio.to_thread(initialize_clean_baseline, repo_dir)
-        assessment.staged_ready = True
-        await repo.save_assessment(assessment)
+    async def _watch_client_disconnect() -> None:
+        while not cancel_event.is_set():
+            if await request.is_disconnected():
+                cancel_event.set()
+                return
+            await asyncio.sleep(0.15)
 
-    # Pull Organizer's configured Scenario/Coding Agent instructions from Platform Agent Studio
-    chaos_cfg = None
+    disconnect_watcher = asyncio.create_task(_watch_client_disconnect())
     try:
-        agents = await repo.list_platform_agents()
-        chaos_cfg = next((a for a in agents if a.agent_id == "chaos_agent"), None)
-    except Exception:  # noqa: BLE001
-        chaos_cfg = None
+        result = await run_organizer_workspace_agent(
+            assessment=assessment,
+            assessment_stage_dir=stage_dir,
+            repo_dir=repo_dir,
+            ground_truth_dir=gt_dir,
+            payload=payload,
+            settings=settings,
+            custom_agent_instructions=custom_instructions,
+            custom_agent_skill_md=custom_skill_md,
+            default_agent_model=default_agent_model,
+            cancel_event=cancel_event,
+        )
+    finally:
+        disconnect_watcher.cancel()
+        with suppress(asyncio.CancelledError):
+            await disconnect_watcher
+        run_cancellation_registry.clear_run(assessment_id, run_id)
 
-    result = await run_organizer_workspace_agent(
+    return await _finalize_workspace_agent_turn(
         assessment=assessment,
-        assessment_stage_dir=stage_dir,
+        repo=repo,
+        stage_dir=stage_dir,
         repo_dir=repo_dir,
-        ground_truth_dir=gt_dir,
-        payload=payload,
-        settings=settings,
-        custom_agent_instructions=chaos_cfg.system_instructions if chaos_cfg else "",
-        custom_agent_skill_md=chaos_cfg.skill_markdown if chaos_cfg else "",
-        default_agent_model=chaos_cfg.model if chaos_cfg else None,
+        result=result,
     )
 
-    assessment_dirty = False
-    if result.staged_ready and not assessment.staged_ready:
-        assessment.staged_ready = True
-        assessment_dirty = True
-    if result.scenario_injected and not assessment.scenario_injected:
-        assessment.scenario_injected = True
-        assessment_dirty = True
-    if result.problem_statement_md and result.problem_statement_md.strip():
-        assessment.problem_statement_md = result.problem_statement_md.strip()
-        assessment_dirty = True
-    if assessment_dirty:
-        await repo.save_assessment(assessment)
 
-    tree = _build_file_tree(repo_dir, repo_dir) if repo_dir.is_dir() else []
-    return {
-        **result.model_dump(mode="json"),
-        "tree": tree,
-    }
+@router.post("/agent/chat/stream")
+async def stream_chat_with_workspace_agent(
+    assessment_id: str,
+    payload: OrganizerAgentChatRequest,
+    request: Request,
+) -> StreamingResponse:
+    """Stream Organizer Workspace Agent tool steps, Markdown deltas, and final result via SSE."""
+    (
+        assessment,
+        settings,
+        repo,
+        stage_dir,
+        repo_dir,
+        gt_dir,
+        custom_instructions,
+        custom_skill_md,
+        default_agent_model,
+    ) = await _prepare_workspace_agent_turn(assessment_id, request)
+
+    run_id = (payload.run_id or "").strip() or new_uuid()
+    cancel_event = run_cancellation_registry.register_run(assessment_id, run_id)
+
+    async def event_generator() -> AsyncIterator[str]:
+        loop = asyncio.get_running_loop()
+        loop_thread_id = threading.get_ident()
+        queue: asyncio.Queue[dict[str, object] | None] = asyncio.Queue()
+
+        def _enqueue(event: dict[str, object] | None) -> None:
+            if threading.get_ident() == loop_thread_id:
+                queue.put_nowait(event)
+            elif not loop.is_closed():
+                with suppress(RuntimeError):
+                    loop.call_soon_threadsafe(queue.put_nowait, event)
+
+        def _on_step(step: AgentStepCitation) -> None:
+            _enqueue({"type": "step", "step": step.model_dump(mode="json")})
+
+        def _on_text_delta(text: str) -> None:
+            if text:
+                _enqueue({"type": "delta", "text": text})
+
+        queue.put_nowait(
+            {
+                "type": "status",
+                "message": (
+                    "Inspecting staged workspace..."
+                    if payload.mode == "agent"
+                    else "Thinking..."
+                ),
+            }
+        )
+
+        async def _watch_client_disconnect() -> None:
+            while not cancel_event.is_set():
+                if await request.is_disconnected():
+                    cancel_event.set()
+                    return
+                await asyncio.sleep(0.15)
+
+        async def _run_agent() -> None:
+            try:
+                result = await run_organizer_workspace_agent(
+                    assessment=assessment,
+                    assessment_stage_dir=stage_dir,
+                    repo_dir=repo_dir,
+                    ground_truth_dir=gt_dir,
+                    payload=payload,
+                    settings=settings,
+                    custom_agent_instructions=custom_instructions,
+                    custom_agent_skill_md=custom_skill_md,
+                    default_agent_model=default_agent_model,
+                    cancel_event=cancel_event,
+                    on_step=_on_step,
+                    on_text_delta=_on_text_delta,
+                )
+                final_payload = await _finalize_workspace_agent_turn(
+                    assessment=assessment,
+                    repo=repo,
+                    stage_dir=stage_dir,
+                    repo_dir=repo_dir,
+                    result=result,
+                )
+                # Yield once so any thread-scheduled step/delta callbacks enqueue before terminal event
+                await asyncio.sleep(0)
+                if result.cancelled:
+                    queue.put_nowait({"type": "cancelled", "payload": final_payload})
+                else:
+                    queue.put_nowait({"type": "complete", "payload": final_payload})
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Streaming Organizer Workspace Agent failed (assessment=%s): %s",
+                    assessment_id,
+                    exc,
+                )
+                queue.put_nowait({"type": "error", "detail": str(exc)})
+            finally:
+                queue.put_nowait(None)
+
+        disconnect_watcher = asyncio.create_task(_watch_client_disconnect())
+        agent_task = asyncio.create_task(_run_agent())
+        try:
+            while True:
+                event = await queue.get()
+                if event is None:
+                    break
+                yield f"data: {json.dumps(event)}\n\n"
+            await agent_task
+        finally:
+            disconnect_watcher.cancel()
+            with suppress(asyncio.CancelledError):
+                await disconnect_watcher
+            if not agent_task.done():
+                cancel_event.set()
+                agent_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await agent_task
+            run_cancellation_registry.clear_run(assessment_id, run_id)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

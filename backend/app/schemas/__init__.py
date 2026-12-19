@@ -42,6 +42,19 @@ from app.schemas.incident import (
     InjectedDefect,
     SocraticHintTier,
 )
+from app.schemas.scoring import (
+    EvaluationContext,
+    RoleModifierGuideline,
+    ScoreBandRule,
+    ScoringBreakdown,
+    ScoringGuidelinesResponse,
+    ScoringPresetDefinition,
+    ScoringRubricConfig,
+    VoiceVivaDepth,
+    VoiceVivaDepthGuideline,
+    VoiceVivaDimensionGuideline,
+    VoiceVivaGuidelines,
+)
 from app.schemas.session import GITHUB_URL_PATTERN, SessionConfig, SessionCreateRequest
 from app.schemas.trajectory import (
     ActorType,
@@ -83,6 +96,7 @@ __all__ = [
     "CandidateJoinRequest",
     "CodeDiffReview",
     "DifficultyLevel",
+    "EvaluationContext",
     "EventType",
     "EvidenceCitation",
     "FileEditPayload",
@@ -112,7 +126,13 @@ __all__ = [
     "PrepDebrief",
     "ProposedDiff",
     "RepoSourceType",
+    "RoleModifierGuideline",
     "RoleTrack",
+    "ScoreBandRule",
+    "ScoringBreakdown",
+    "ScoringGuidelinesResponse",
+    "ScoringPresetDefinition",
+    "ScoringRubricConfig",
     "SessionConfig",
     "SessionCreateRequest",
     "SessionStatus",
@@ -123,5 +143,9 @@ __all__ = [
     "TestRunPayload",
     "ToolCallTrace",
     "TrajectoryEvent",
+    "VoiceVivaDepth",
+    "VoiceVivaDepthGuideline",
+    "VoiceVivaDimensionGuideline",
+    "VoiceVivaGuidelines",
     "default_platform_agents",
 ]

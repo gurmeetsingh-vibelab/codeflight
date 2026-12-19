@@ -9,13 +9,23 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict
 
 RoleTrack = Literal[
+    # Industry Engineering Tracks
     "sde",
+    "frontend",
+    "fullstack",
+    "data_engineering",
     "devops",
     "security",
     "qa",
     "mlops",
     "aiops",
     "greenfield",
+    # University & Academic Tracks
+    "cs_foundations",
+    "dsa_algorithms",
+    "systems_os",
+    "dbms_sql",
+    "software_capstone",
 ]
 OperatingMode = Literal["PREP_MODE", "EVAL_MODE"]
 RepoSourceType = Literal[
@@ -26,13 +36,32 @@ RepoSourceType = Literal[
     "UPLOADED_FOLDER",
 ]
 TaskType = Literal[
+    # Production & Diagnostics
     "BUG_FIX",
+    "PERFORMANCE_OPTIMIZATION",
+    "SECURITY_AUDIT",
+    "PIPELINE_FLOW_BUG",
+    # Architecture & Build
     "FEATURE_IMPROVEMENT",
     "ARCHITECTURE_DESIGN",
     "NEW_PROJECT",
-    "PIPELINE_FLOW_BUG",
+    "TEST_ENGINEERING",
+    # Academic & Core CS
+    "CODE_COMPREHENSION",
+    "ALGORITHMIC_SYSTEMS",
 ]
-DifficultyLevel = Literal["junior", "mid", "senior", "staff"]
+DifficultyLevel = Literal[
+    # University & Academic Cohorts
+    "academic_foundations",
+    "academic_core",
+    "academic_upper",
+    "academic_capstone",
+    # Industry Engineering Levels
+    "junior",
+    "mid",
+    "senior",
+    "staff",
+]
 SessionStatus = Literal[
     "PROVISIONING",
     "ACTIVE",

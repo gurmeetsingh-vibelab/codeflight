@@ -48,29 +48,45 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TEMPLATES_ROOT=/app/templates \
     FRONTEND_DIST_DIR=/app/frontend_dist
 
+# Optional polyglot runtimes (set INSTALL_POLYGLOT_RUNTIMES=false for minimal Python-only image)
+ARG INSTALL_POLYGLOT_RUNTIMES="true"
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     tmux \
     curl \
     procps \
+    sqlite3 \
+    && if [ "${INSTALL_POLYGLOT_RUNTIMES}" = "true" ]; then \
+         apt-get install -y --no-install-recommends \
+           nodejs \
+           npm \
+           build-essential \
+           golang-go \
+           default-jdk-headless; \
+       fi \
     && rm -rf /var/lib/apt/lists/*
 
-# Separate OS users & directories enforcing strict Two-Plane isolation (non-root runtime)
-RUN useradd --create-home --shell /bin/bash control \
-    && useradd --create-home --shell /bin/bash sandbox \
+# Separate OS identity & strict kernel-enforced Two-Plane isolation for Cloud Run Gen2:
+# - Plane A (FastAPI control plane, `/var/bugforge/control`, `/app/backend`) is `0700 root:root`.
+# - Plane B candidate PTYs, Agent Flow runs, and Hidden Verifier subprocesses drop privileges
+#   downward via `setgid`/`setuid` to the unprivileged `sandbox` user (UID 1001) with POSIX rlimits.
+# - Cloud Run Gen2 enforces gVisor microVM isolation + `no_new_privs` (so `sandbox` cannot read
+#   `/var/bugforge/control`, `/app/backend`, `/proc/1/environ`, cannot `ls /var/bugforge/workspaces`
+#   (`0711`), and can never escalate back up).
+RUN useradd --uid 1001 --create-home --shell /bin/bash sandbox \
     && mkdir -p /var/bugforge/control /var/bugforge/workspaces /app/frontend_dist \
-    && chown -R control:control /var/bugforge/control /app \
     && chmod 700 /var/bugforge/control \
-    && chown -R control:sandbox /var/bugforge/workspaces \
-    && chmod 770 /var/bugforge/workspaces
+    && chmod 711 /var/bugforge/workspaces
 
 WORKDIR /app
 COPY --from=backend-builder /opt/venv /opt/venv
-COPY --chown=control:control backend/ ./backend/
-COPY --chown=control:control templates/ ./templates/
-COPY --from=frontend-builder --chown=control:control /frontend/dist ./frontend_dist/
+COPY backend/ ./backend/
+COPY templates/ ./templates/
+COPY --from=frontend-builder /frontend/dist ./frontend_dist/
 
-USER control
+RUN chmod 700 /app/backend \
+    && chmod 755 /app /app/templates /app/frontend_dist
 
 EXPOSE 8080
 

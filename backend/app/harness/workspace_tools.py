@@ -8,6 +8,10 @@ import sys
 from pathlib import Path
 
 from app.terminal.env_scrubber import build_scrubbed_pty_env
+from app.terminal.sandbox_posix import (
+    posix_subprocess_sandbox_kwargs,
+    prepare_sandbox_dir,
+)
 
 IGNORED_DIRS = {".git", "__pycache__", ".pytest_cache", "node_modules", ".venv"}
 
@@ -76,6 +80,8 @@ def run_workspace_test_cmd(
         return False, 126, f"Only pytest or python commands are permitted in Agent Flow runner (got: {parts[0]})"
 
     env = build_scrubbed_pty_env(workspace_repo, session_id)
+    prepare_sandbox_dir(workspace_repo.parent, mode=0o700)
+    sandbox_kwargs = posix_subprocess_sandbox_kwargs()
     try:
         proc = subprocess.run(
             argv,
@@ -86,6 +92,7 @@ def run_workspace_test_cmd(
             env=env,
             timeout=timeout_seconds,
             check=False,
+            **sandbox_kwargs,
         )
         out = f"{proc.stdout}\n{proc.stderr}".strip()[:2500]
         return proc.returncode == 0, proc.returncode, out or "(no output)"

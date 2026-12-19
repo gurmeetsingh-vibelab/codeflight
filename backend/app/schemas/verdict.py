@@ -9,6 +9,7 @@ from pydantic import Field, model_validator
 
 from app.schemas.common import OperatingMode, StrictModel, new_uuid, utc_now
 from app.schemas.incident import GroundTruthIncident
+from app.schemas.scoring import ScoringBreakdown
 
 JudgeId = Literal["judge_root_cause", "judge_ai_collab", "judge_patch_quality"]
 HiringRecommendation = Literal["STRONG_HIRE", "HIRE", "LEAN_HIRE", "NO_HIRE"]
@@ -45,7 +46,7 @@ class JudgeDeliberation(StrictModel):
 
     judge_id: JudgeId
     judge_name: str
-    weight: float = Field(gt=0.0, le=1.0)
+    weight: float = Field(ge=0.0, le=1.0)
     score: float = Field(ge=0.0, le=100.0)
     sub_scores: dict[str, float]
     passed_criteria: list[str] = Field(default_factory=list)
@@ -100,6 +101,7 @@ class JuryVerdict(StrictModel):
     prep_debrief: PrepDebrief | None = None
     code_diff_review: CodeDiffReview | None = None
     governance_audit: GovernanceAudit | None = None
+    scoring_breakdown: ScoringBreakdown | None = None
     evaluated_at: datetime = Field(default_factory=utc_now)
 
     @model_validator(mode="after")

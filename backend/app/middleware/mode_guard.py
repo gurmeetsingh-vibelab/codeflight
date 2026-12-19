@@ -49,7 +49,15 @@ class EvalModeGuardMiddleware(BaseHTTPMiddleware):
 
 
 def ensure_session_not_expired(session: SessionConfig) -> None:
-    """Raise HTTP 410 Gone if a timed session has passed its deadline."""
+    """Raise HTTP 410 Gone if a session was stopped, submitted, or passed its deadline."""
+    if session.status in {"EXPIRED", "COMPLETED"}:
+        raise HTTPException(
+            status_code=410,
+            detail={
+                "error": "SESSION_CLOSED",
+                "message": f"Session is already {session.status.lower()} and can no longer be modified.",
+            },
+        )
     if session.expires_at is not None and utc_now() > session.expires_at:
         raise HTTPException(
             status_code=410,

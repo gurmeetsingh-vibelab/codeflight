@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi.testclient import TestClient
-
 from app.config import Settings
 from app.main import create_app
+from fastapi.testclient import TestClient
 
 
 def test_unified_spa_serving_and_reserved_paths(tmp_path: Path) -> None:
@@ -85,3 +84,9 @@ def test_cloudrun_deployment_files_present_and_hardened() -> None:
     assert "--file " not in deploy_sh
     assert "--session-affinity" in deploy_sh
     assert "--timeout 3600" in deploy_sh
+
+    dockerfile = (repo_root / "deploy" / "Dockerfile.cloudrun").read_text(encoding="utf-8")
+    assert "useradd --uid 1001" in dockerfile
+    assert "chmod 700 /var/bugforge/control" in dockerfile
+    assert "chmod 711 /var/bugforge/workspaces" in dockerfile
+    assert "chmod 700 /app/backend" in dockerfile
