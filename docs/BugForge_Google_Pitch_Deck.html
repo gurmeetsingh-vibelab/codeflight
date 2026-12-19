@@ -1,0 +1,532 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>BugForge Enterprise — Google AI Challenge 3-Slide Explainer Deck</title>
+  <style>
+    @page {
+      size: 13.333in 7.5in;
+      margin: 0;
+    }
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+      font-family: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      color: #0f172a;
+    }
+    .slide {
+      width: 13.333in;
+      height: 7.5in;
+      padding: 0.52in 0.65in 0.45in 0.65in;
+      position: relative;
+      overflow: hidden;
+      page-break-after: always;
+      break-after: page;
+      background: #ffffff;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .slide:last-child {
+      page-break-after: auto;
+      break-after: auto;
+    }
+
+    /* Top Accent Bar (Google 4-color subtle strip) */
+    .top-strip {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 6px;
+      background: linear-gradient(90deg, #4285f4 0% 25%, #ea4335 25% 50%, #fbbc04 50% 75%, #34a853 75% 100%);
+    }
+
+    /* Header */
+    .slide-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .logo {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: #0f172a;
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      letter-spacing: -0.5px;
+    }
+    .brand-name {
+      font-weight: 700;
+      font-size: 15px;
+      color: #0f172a;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: #eff6ff;
+      color: #1d4ed8;
+      border: 1px solid #bfdbfe;
+    }
+    .pill-dark {
+      background: #f1f5f9;
+      color: #334155;
+      border: 1px solid #cbd5e1;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 36px;
+      line-height: 1.12;
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      color: #0f172a;
+    }
+    h2 {
+      margin: 0;
+      font-size: 27px;
+      line-height: 1.18;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: #0f172a;
+    }
+    .subtitle {
+      margin-top: 8px;
+      font-size: 15px;
+      line-height: 1.45;
+      color: #475569;
+      max-width: 10.6in;
+    }
+
+    /* Grids & Cards */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+    .card {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 18px 20px;
+    }
+    .card-white {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 16px 18px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .card-blue {
+      background: #f0f7ff;
+      border: 1px solid #bfdbfe;
+      border-radius: 14px;
+      padding: 18px 20px;
+    }
+    .card-rose {
+      background: #fff5f5;
+      border: 1px solid #fecdd3;
+      border-radius: 14px;
+      padding: 18px 20px;
+    }
+    .card-emerald {
+      background: #f0fdf4;
+      border: 1px solid #bbf7d0;
+      border-radius: 14px;
+      padding: 16px 18px;
+    }
+
+    .kicker {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 8px;
+    }
+    .k-blue { color: #1d4ed8; }
+    .k-rose { color: #be123c; }
+    .k-emerald { color: #15803d; }
+    .k-slate { color: #475569; }
+
+    .card-title {
+      font-size: 16px;
+      font-weight: 700;
+      color: #0f172a;
+      margin: 0 0 8px 0;
+    }
+    ul {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: #334155;
+    }
+    li {
+      margin-bottom: 6px;
+    }
+    li:last-child {
+      margin-bottom: 0;
+    }
+
+    .footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-top: 10px;
+      border-top: 1px solid #e2e8f0;
+      font-size: 11px;
+      color: #64748b;
+    }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .tech-badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 6px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      color: #1e293b;
+    }
+    .metric-strip {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .metric-box {
+      background: #0f172a;
+      color: #ffffff;
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    .metric-val {
+      font-size: 18px;
+      font-weight: 800;
+      color: #93c5fd;
+    }
+    .metric-lbl {
+      font-size: 11px;
+      color: #cbd5e1;
+      margin-top: 2px;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ==================== SLIDE 1: PROBLEM & SOLUTION ==================== -->
+  <section class="slide">
+    <div class="top-strip"></div>
+
+    <div>
+      <div class="slide-header">
+        <div class="brand">
+          <div class="logo">BF</div>
+          <span class="brand-name">BugForge Enterprise</span>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <span class="pill">Theme: Education &amp; Open Innovation (AI for India)</span>
+          <span class="pill pill-dark">Slide 1 / 3</span>
+        </div>
+      </div>
+
+      <h1>The AI-Era Flight Simulator for Software Engineers</h1>
+      <p class="subtitle">
+        A cloud-native evaluation &amp; simulation platform where universities, colleges, and engineering teams test how candidates investigate real multi-file codebases, fix production incidents, and collaborate responsibly with AI coding agents.
+      </p>
+    </div>
+
+    <div class="grid-2" style="margin: 14px 0;">
+      <div class="card-rose">
+        <div class="kicker k-rose">The Problem Today</div>
+        <div class="card-title">Blank-Screen Coding Tests Are Obsolete in 2026</div>
+        <ul>
+          <li><strong>Unrealistic Assessment:</strong> Campus exams &amp; tech interviews still test abstract algorithm puzzles with AI banned—disconnected from real software engineering.</li>
+          <li><strong>Blind AI Copy-Pasting:</strong> Students and candidates increasingly prompt AI blindly ("fix everything") without reading code, forming hypotheses, or running tests.</li>
+          <li><strong>No Signal for Universities &amp; Companies:</strong> Evaluators cannot measure system comprehension, manual vs. AI authorship, or engineering judgment on real repositories.</li>
+        </ul>
+      </div>
+
+      <div class="card-blue">
+        <div class="kicker k-blue">Our Solution — BugForge</div>
+        <div class="card-title">Two-Portal Real-World Engineering Simulation</div>
+        <ul>
+          <li><strong>Organizer Console (Companies &amp; Universities):</strong> Pick any starter repo or GitHub repository across <strong>SDE, DevOps/SRE, AppSec, or QA</strong>. Our <strong>Antigravity Chaos Agent</strong> injects realistic, non-syntax production defects and generates a shareable invite code.</li>
+          <li><strong>Candidate Workspace:</strong> Full cloud IDE (Monaco Editor, live Linux terminal, Problem Statement, built-in Gemini Chat &amp; Antigravity Coding Agent, plus organizer-provisioned Gemini API for custom agent loops).</li>
+          <li><strong>Auditable 3-Judge ADK Jury:</strong> Silently traces every file read, command, diff, and prompt to deliver a transparent scorecard with reasoning traces.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="grid-3">
+      <div class="card-white">
+        <div class="kicker k-slate">4 Production Tracks</div>
+        <div style="font-size:13px; color:#334155; line-height:1.45;">
+          <strong>SDE</strong> (async race &amp; cache bugs), <strong>DevOps/SRE</strong> (K8s probes &amp; Nginx), <strong>AppSec</strong> (IDOR &amp; JWT bypass), and <strong>QA/SDET</strong> (over-mocked suites).
+        </div>
+      </div>
+      <div class="card-white">
+        <div class="kicker k-blue">True AI-Collaboration Signal</div>
+        <div style="font-size:13px; color:#334155; line-height:1.45;">
+          Measures <strong>Manual vs. AI authorship</strong>, hypothesis-first discipline, prompt specificity, custom agent workflows, and post-edit test verification.
+        </div>
+      </div>
+      <div class="card-white">
+        <div class="kicker k-emerald">Impact for Education &amp; India</div>
+        <div style="font-size:13px; color:#334155; line-height:1.45;">
+          Bridges India's massive campus-to-industry skill gap—scaling from college lab exams &amp; hiring today to an adaptive Practice Coach tomorrow.
+        </div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <span>BugForge Enterprise · AI-Assisted Engineering Simulation &amp; Evaluation Platform</span>
+      <span>Built with Google Antigravity · Gemini API · Google ADK · Google Cloud Run</span>
+    </div>
+  </section>
+
+  <!-- ==================== SLIDE 2: ARCHITECTURE ==================== -->
+  <section class="slide">
+    <div class="top-strip"></div>
+
+    <div>
+      <div class="slide-header">
+        <div class="brand">
+          <div class="logo">BF</div>
+          <span class="brand-name">BugForge Enterprise</span>
+        </div>
+        <span class="pill pill-dark">Slide 2 / 3 · System Architecture</span>
+      </div>
+
+      <h2>Two-Plane Isolated Architecture on Google Cloud Run</h2>
+      <p class="subtitle">
+        Hard security separation between the Platform Control &amp; Multi-Agent Jury Plane (Plane A) and the Candidate Sandbox Workspace (Plane B), ensuring ground truth and API keys are never accessible to candidates.
+      </p>
+    </div>
+
+    <!-- Crisp Vector Architecture Diagram -->
+    <div style="margin: 8px 0;">
+      <svg viewBox="0 0 1160 365" width="100%" height="auto" xmlns="http://www.w3.org/2000/svg" style="display:block;">
+        <!-- Plane B Box -->
+        <rect x="6" y="8" width="520" height="302" rx="14" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+        <rect x="20" y="20" width="235" height="24" rx="6" fill="#0f172a"/>
+        <text x="32" y="36" fill="#ffffff" font-size="11" font-weight="700">PLANE B — CANDIDATE WORKSPACE</text>
+        <text x="266" y="36" fill="#475569" font-size="11" font-weight="600">Jailed Path · Scrubbed Env</text>
+
+        <rect x="22" y="58" width="236" height="84" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+        <text x="34" y="79" fill="#0f172a" font-size="12.5" font-weight="700">Cloud Browser IDE (Light UI)</text>
+        <text x="34" y="98" fill="#475569" font-size="11">• Problem, Instructions &amp; Files Tabs</text>
+        <text x="34" y="114" fill="#475569" font-size="11">• Multi-Tab Monaco Editor + Git Diff</text>
+        <text x="34" y="130" fill="#475569" font-size="11">• Live Timer &amp; Engineering Notes</text>
+
+        <rect x="272" y="58" width="236" height="84" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+        <text x="284" y="79" fill="#0f172a" font-size="12.5" font-weight="700">Live Sandbox Terminal</text>
+        <text x="284" y="98" fill="#475569" font-size="11">• xterm.js WebSocket → PTY + tmux</text>
+        <text x="284" y="114" fill="#475569" font-size="11">• Run pytest, git, &amp; custom scripts</text>
+        <text x="284" y="130" fill="#475569" font-size="11">• Auto-reconnect &amp; scrollback replay</text>
+
+        <rect x="22" y="158" width="486" height="136" rx="10" fill="#eff6ff" stroke="#93c5fd"/>
+        <text x="36" y="180" fill="#1e3a8a" font-size="12.5" font-weight="700">Candidate AI Capabilities (Workspace-Scoped Only)</text>
+        <rect x="36" y="192" width="146" height="88" rx="8" fill="#ffffff" stroke="#bfdbfe"/>
+        <text x="46" y="211" fill="#1d4ed8" font-size="11.5" font-weight="700">Gemini Chat</text>
+        <text x="46" y="229" fill="#475569" font-size="10.5">Read-only Q&amp;A,</text>
+        <text x="46" y="244" fill="#475569" font-size="10.5">@File context chips,</text>
+        <text x="46" y="259" fill="#475569" font-size="10.5">architecture help</text>
+
+        <rect x="192" y="192" width="148" height="88" rx="8" fill="#ffffff" stroke="#bfdbfe"/>
+        <text x="202" y="211" fill="#1d4ed8" font-size="11.5" font-weight="700">Antigravity Agent</text>
+        <text x="202" y="229" fill="#475569" font-size="10.5">google-antigravity SDK</text>
+        <text x="202" y="244" fill="#475569" font-size="10.5">workspace tools +</text>
+        <text x="202" y="259" fill="#475569" font-size="10.5">Accept/Reject diffs</text>
+
+        <rect x="350" y="192" width="144" height="88" rx="8" fill="#ffffff" stroke="#bfdbfe"/>
+        <text x="360" y="211" fill="#1d4ed8" font-size="11.5" font-weight="700">Gemini API Proxy</text>
+        <text x="360" y="229" fill="#475569" font-size="10.5">Organizer-enabled</text>
+        <text x="360" y="244" fill="#475569" font-size="10.5">endpoint for custom</text>
+        <text x="360" y="259" fill="#475569" font-size="10.5">agent loops (0 key leak)</text>
+
+        <!-- Hard Security Boundary Divider -->
+        <line x1="556" y1="10" x2="556" y2="308" stroke="#e11d48" stroke-width="2" stroke-dasharray="6,5"/>
+        <rect x="526" y="132" width="60" height="44" rx="6" fill="#fff1f2" stroke="#fda4af"/>
+        <text x="556" y="151" text-anchor="middle" fill="#be123c" font-size="9.5" font-weight="800">HARD</text>
+        <text x="556" y="165" text-anchor="middle" fill="#be123c" font-size="9.5" font-weight="800">403 WALL</text>
+
+        <!-- Plane A Box -->
+        <rect x="586" y="8" width="568" height="302" rx="14" fill="#f8fafc" stroke="#3b82f6" stroke-width="1.5"/>
+        <rect x="600" y="20" width="295" height="24" rx="6" fill="#1d4ed8"/>
+        <text x="612" y="36" fill="#ffffff" font-size="11" font-weight="700">PLANE A — ORGANIZER CONTROL &amp; ADK JURY</text>
+        <text x="906" y="36" fill="#1e40af" font-size="11" font-weight="600">0700 Hidden · Secret Manager</text>
+
+        <!-- Chaos & Ingestion -->
+        <rect x="602" y="56" width="260" height="92" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+        <text x="614" y="76" fill="#0f172a" font-size="12" font-weight="700">1. Ingestion &amp; Antigravity Chaos Agent</text>
+        <text x="614" y="94" fill="#475569" font-size="10.5">• Sanitized GitHub / Starter / Local ingest</text>
+        <text x="614" y="110" fill="#475569" font-size="10.5">• Injects non-syntax bugs (AST/YAML verified)</text>
+        <text x="614" y="126" fill="#475569" font-size="10.5">• Writes GroundTruth + Hidden Test Suite</text>
+        <text x="614" y="141" fill="#1d4ed8" font-size="10.5" font-weight="600">  strictly outside candidate workspace</text>
+
+        <!-- Observers -->
+        <rect x="876" y="56" width="262" height="92" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+        <text x="888" y="76" fill="#0f172a" font-size="12" font-weight="700">2. Google ADK Silent Observers</text>
+        <text x="888" y="94" fill="#475569" font-size="10.5">• Observer 1: File reads, CLI, git diffs &amp;</text>
+        <text x="888" y="110" fill="#475569" font-size="10.5">  Manual vs. AI Code Authorship ratio</text>
+        <text x="888" y="126" fill="#475569" font-size="10.5">• Observer 2: Prompt fluency, hypothesis-</text>
+        <text x="888" y="141" fill="#475569" font-size="10.5">  first discipline &amp; post-AI verification</text>
+
+        <!-- 3-Judge ADK Jury -->
+        <rect x="602" y="162" width="536" height="132" rx="10" fill="#f0fdf4" stroke="#86efac"/>
+        <text x="616" y="183" fill="#166534" font-size="12.5" font-weight="700">3. Google ADK Parallel 3-Judge Jury + Synthesizer (Gemini 2.5 Flash)</text>
+
+        <rect x="616" y="194" width="160" height="58" rx="8" fill="#ffffff" stroke="#bbf7d0"/>
+        <text x="626" y="212" fill="#0f172a" font-size="11" font-weight="700">Judge 1 (35%)</text>
+        <text x="626" y="228" fill="#475569" font-size="10">Root-Cause &amp; Diagnostic</text>
+        <text x="626" y="242" fill="#475569" font-size="10">Rigor vs Ground Truth</text>
+
+        <rect x="790" y="194" width="160" height="58" rx="8" fill="#ffffff" stroke="#bbf7d0"/>
+        <text x="800" y="212" fill="#0f172a" font-size="11" font-weight="700">Judge 2 (30%)</text>
+        <text x="800" y="228" fill="#475569" font-size="10">AI-Collaboration Quality</text>
+        <text x="800" y="242" fill="#475569" font-size="10">&amp; Human Oversight</text>
+
+        <rect x="964" y="194" width="160" height="58" rx="8" fill="#ffffff" stroke="#bbf7d0"/>
+        <text x="974" y="212" fill="#0f172a" font-size="11" font-weight="700">Judge 3 (35%)</text>
+        <text x="974" y="228" fill="#475569" font-size="10">Patch Minimalism &amp;</text>
+        <text x="974" y="242" fill="#475569" font-size="10">Hidden Suite Verification</text>
+
+        <text x="616" y="278" fill="#15803d" font-size="10.2" font-weight="700">
+          → Synthesizer emits Scorecard: Score, Recommendation, Manual-vs-AI Split, Timeline &amp; Reasoning
+        </text>
+
+        <!-- Bottom Cloud Run Persistence Bar -->
+        <rect x="6" y="320" width="1148" height="38" rx="10" fill="#0f172a"/>
+        <text x="24" y="344" fill="#ffffff" font-size="11.5" font-weight="700">GOOGLE CLOUD INFRASTRUCTURE:</text>
+        <text x="262" y="344" fill="#93c5fd" font-size="11.5" font-weight="600">
+          Cloud Run (PORT=8080, --session-affinity, --timeout=3600)  ·  Firestore / Cloud SQL + GCS  ·  Google Secret Manager
+        </text>
+      </svg>
+    </div>
+
+    <div class="badge-row">
+      <span class="tech-badge">FastAPI + Pydantic v2</span>
+      <span class="tech-badge">React + TypeScript + Monaco + xterm.js</span>
+      <span class="tech-badge">google-antigravity SDK</span>
+      <span class="tech-badge">google-adk (ParallelAgent + SequentialAgent)</span>
+      <span class="tech-badge">Gemini 2.5 Flash API</span>
+      <span class="tech-badge">Strict EVAL_MODE HTTP 403 Guard</span>
+    </div>
+
+    <div class="footer">
+      <span>BugForge Enterprise · Strict Two-Plane Isolation &amp; Modular Plugin Architecture</span>
+      <span>Plane A Secrets &amp; Ground Truth Never Enter Plane B</span>
+    </div>
+  </section>
+
+  <!-- ==================== SLIDE 3: EXECUTION, GOOGLE STACK & CLOUD RUN ==================== -->
+  <section class="slide">
+    <div class="top-strip"></div>
+
+    <div>
+      <div class="slide-header">
+        <div class="brand">
+          <div class="logo">BF</div>
+          <span class="brand-name">BugForge Enterprise</span>
+        </div>
+        <span class="pill pill-dark">Slide 3 / 3 · Execution &amp; Deployment</span>
+      </div>
+
+      <h2>Live Working Platform Aligned with All 3 Challenge Goals</h2>
+      <p class="subtitle">
+        Fully modular full-stack application with real end-to-end execution, real Gemini/ADK/Antigravity integration, and production-ready Google Cloud Run packaging.
+      </p>
+    </div>
+
+    <div class="grid-3" style="margin: 12px 0;">
+      <div class="card-white" style="border-top: 4px solid #4285f4;">
+        <div class="kicker k-blue">Goal 1 · Live Core Logic Execution</div>
+        <div class="card-title">Complete End-to-End Demo Flow</div>
+        <ul>
+          <li><strong>1. Organizer Creates Assessment:</strong> Picks role track, task type (Bug Fix / Feature / Architecture), repo source, &amp; Gemini API permissions → gets instant <code style="font-size:11px;">BF-XXXXXX</code> invite code.</li>
+          <li><strong>2. Candidate Solves Live:</strong> Joins isolated workspace, reads Problem &amp; Instructions, edits code in Monaco, runs <code style="font-size:11px;">pytest</code> in live terminal, uses Chat / Coding Agent or custom scripts, and submits.</li>
+          <li><strong>3. Instant Organizer Review:</strong> Full 3-Judge Scorecard, Manual-vs-AI authorship bar, chronological action trace, hidden test results, &amp; final diff.</li>
+        </ul>
+      </div>
+
+      <div class="card-white" style="border-top: 4px solid #34a853;">
+        <div class="kicker k-emerald">Goal 2 · Real Gemini &amp; Agent SDKs</div>
+        <div class="card-title">Multi-Agent Intelligence Throughout</div>
+        <ul>
+          <li><strong>Antigravity Python SDK:</strong> Powers codebase analysis, non-syntax defect injection, and the candidate's embedded Coding Agent (streaming tokens, thoughts &amp; tool calls).</li>
+          <li><strong>Google ADK + Gemini 2.5 Flash:</strong> Drives Observer 1, Observer 2, and the schema-enforced 3-Judge Parallel Jury + Synthesizer.</li>
+          <li><strong>Sandbox Gemini Proxy:</strong> Lets candidates call Gemini models from their own custom Python/Node agent workflows while Plane A enforces budgets and logs every call.</li>
+        </ul>
+      </div>
+
+      <div class="card-white" style="border-top: 4px solid #fbbc04;">
+        <div class="kicker" style="color:#b45309;">Goal 3 · Google Cloud Run Ready</div>
+        <div class="card-title">Cloud-Native Deployment &amp; Scale</div>
+        <ul>
+          <li><strong>Dual Multi-Stage Containers:</strong> <code style="font-size:11px;">Dockerfile.backend</code> (OS-isolated Plane A/B, tmux, git) &amp; <code style="font-size:11px;">Dockerfile.frontend</code> (Nginx SPA + WS proxy), binding <code style="font-size:11px;">PORT=8080</code> with <code style="font-size:11px;">/health</code>.</li>
+          <li><strong>Resilient Live Terminals:</strong> Cloud Run <code style="font-size:11px;">--session-affinity</code> + <code style="font-size:11px;">--timeout=3600</code> + backend <code style="font-size:11px;">tmux</code> + Secret Manager key isolation.</li>
+          <li><strong>Future Extensibility:</strong> Modular registry supports plugging in new role tracks, themes, and a <strong>Practice / Socratic Tutor Mode</strong> for student prep.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="metric-strip">
+      <div class="metric-box">
+        <div class="metric-val">4 Tracks</div>
+        <div class="metric-lbl">SDE · DevOps · AppSec · QA with hidden verification suites</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-val">29 / 29 Tests</div>
+        <div class="metric-lbl">Unit, security (403/SSRF/env scrub) &amp; E2E passing</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-val">2 Portals</div>
+        <div class="metric-lbl">Organizer Console + Distraction-Free Candidate IDE</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-val">1-Command Deploy</div>
+        <div class="metric-lbl">deploy/cloudrun-deploy.sh → Live Cloud Run URL</div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <span>BugForge Enterprise · Ready for Live Judging on Google Cloud Run</span>
+      <span>Evaluating Real Engineering Judgment &amp; AI Collaboration</span>
+    </div>
+  </section>
+
+</body>
+</html>

@@ -1,0 +1,521 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>CodeFlight — 3-Slide Executive Pitch Deck</title>
+  <style>
+    @page {
+      size: 13.333in 7.5in;
+      margin: 0;
+    }
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+      font-family: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      color: #0f172a;
+    }
+    .slide {
+      width: 13.333in;
+      height: 7.5in;
+      padding: 0.62in 0.78in 0.5in 0.78in;
+      position: relative;
+      overflow: hidden;
+      page-break-after: always;
+      break-after: page;
+      background: #ffffff;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .slide:last-child {
+      page-break-after: auto;
+      break-after: auto;
+    }
+
+    /* Subtle Google-inspired top bar */
+    .top-bar {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 5px;
+      background: linear-gradient(90deg, #1a73e8 0% 35%, #34a853 35% 65%, #fbbc04 65% 85%, #ea4335 85% 100%);
+    }
+
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .mark {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: #0f172a;
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      letter-spacing: -0.5px;
+    }
+    .brand-title {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #0f172a;
+    }
+    .tag {
+      font-size: 11px;
+      font-weight: 600;
+      color: #1d4ed8;
+      background: #eff6ff;
+      border: 1px solid #dbeafe;
+      padding: 5px 13px;
+      border-radius: 999px;
+    }
+    .slide-num {
+      font-size: 11px;
+      font-weight: 600;
+      color: #64748b;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    .hero-kicker {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: #1a73e8;
+      margin-bottom: 10px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 46px;
+      line-height: 1.08;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      color: #0f172a;
+    }
+    h2 {
+      margin: 0;
+      font-size: 34px;
+      line-height: 1.12;
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      color: #0f172a;
+    }
+    .lead {
+      margin: 12px 0 0 0;
+      font-size: 17px;
+      line-height: 1.45;
+      color: #475569;
+      max-width: 9.8in;
+    }
+
+    /* Slide 1 Layout */
+    .split-contrast {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+      margin-top: 28px;
+    }
+    .contrast-card {
+      border-radius: 16px;
+      padding: 24px 28px;
+    }
+    .contrast-old {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+    }
+    .contrast-new {
+      background: #0f172a;
+      color: #ffffff;
+    }
+    .contrast-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      margin-bottom: 10px;
+    }
+    .contrast-heading {
+      font-size: 21px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      margin-bottom: 10px;
+    }
+    .contrast-body {
+      font-size: 14.5px;
+      line-height: 1.55;
+      margin: 0;
+    }
+
+    .pillars {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
+      margin-top: 22px;
+    }
+    .pillar {
+      padding: 18px 20px;
+      border-radius: 14px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+    }
+    .pillar-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: #0f172a;
+      margin-bottom: 6px;
+    }
+    .pillar-text {
+      font-size: 13px;
+      line-height: 1.48;
+      color: #475569;
+      margin: 0;
+    }
+
+    /* Slide 2 Flow */
+    .flow-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 18px;
+      margin-top: 26px;
+    }
+    .step-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 16px;
+      padding: 22px 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-height: 295px;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
+    }
+    .step-num {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 16px;
+    }
+    .step-role {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.09em;
+      color: #64748b;
+      margin-bottom: 6px;
+    }
+    .step-title {
+      font-size: 18px;
+      font-weight: 700;
+      color: #0f172a;
+      line-height: 1.25;
+      margin-bottom: 10px;
+    }
+    .step-desc {
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: #475569;
+      margin: 0;
+    }
+    .step-meta {
+      margin-top: 16px;
+      padding-top: 12px;
+      border-top: 1px solid #f1f5f9;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #1e293b;
+    }
+
+    .outcome-bar {
+      margin-top: 22px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 16px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .outcome-item {
+      display: flex;
+      flex-direction: column;
+    }
+    .outcome-val {
+      font-size: 16px;
+      font-weight: 800;
+      color: #0f172a;
+    }
+    .outcome-lbl {
+      font-size: 11.5px;
+      color: #64748b;
+      margin-top: 2px;
+    }
+
+    /* Footer */
+    .footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-top: 12px;
+      border-top: 1px solid #f1f5f9;
+      font-size: 11px;
+      color: #94a3b8;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ==================== SLIDE 1: THE CONCEPT ==================== -->
+  <section class="slide">
+    <div class="top-bar"></div>
+
+    <div class="header">
+      <div class="brand">
+        <div class="mark">CF</div>
+        <span class="brand-title">CodeFlight</span>
+      </div>
+      <div style="display:flex; align-items:center; gap:12px;">
+        <span class="tag">Education &amp; Open Innovation</span>
+        <span class="slide-num">01 / Concept</span>
+      </div>
+    </div>
+
+    <div>
+      <div class="hero-kicker">The Real-World Engineering Flight Simulator</div>
+      <h1>Test how engineers actually build,<br/>debug, and collaborate with AI.</h1>
+      <p class="lead">
+        A cloud evaluation platform for universities and companies to assess real-world engineering judgment on real repositories—with AI turned on, not banned.
+      </p>
+
+      <div class="split-contrast">
+        <div class="contrast-card contrast-old">
+          <div class="contrast-label" style="color:#64748b;">Today's Broken Model</div>
+          <div class="contrast-heading" style="color:#334155;">Blank-screen puzzles with AI banned</div>
+          <p class="contrast-body" style="color:#64748b;">
+            Evaluates rote algorithm memorization while ignoring how software is actually engineered in 2026. Gives zero signal on debugging, architecture, or responsible AI use.
+          </p>
+        </div>
+
+        <div class="contrast-card contrast-new">
+          <div class="contrast-label" style="color:#60a5fa;">The CodeFlight Model</div>
+          <div class="contrast-heading" style="color:#ffffff;">Real codebases + Real AI agents + Full trace</div>
+          <p class="contrast-body" style="color:#cbd5e1;">
+            Candidates inherit real multi-file repositories, solve realistic bugs or product tasks with full IDE, terminal, and AI agent freedom—while silent evaluator agents measure their craft.
+          </p>
+        </div>
+      </div>
+
+      <div class="pillars">
+        <div class="pillar">
+          <div class="pillar-title">Multi-Role Ready</div>
+          <p class="pillar-text">Covers Software Engineering, DevOps/SRE, AppSec, and QA—using starter repos or any GitHub repository.</p>
+        </div>
+        <div class="pillar">
+          <div class="pillar-title">Human + AI Signal</div>
+          <p class="pillar-text">Measures manual vs. AI authorship, debugging rigor, prompt quality, and custom agentic workflows.</p>
+        </div>
+        <div class="pillar">
+          <div class="pillar-title">Built for Scale</div>
+          <p class="pillar-text">Designed for university exams &amp; hiring teams today, extending cleanly to student practice tomorrow.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <span>CodeFlight · Concept Pitch</span>
+      <span>Powered by Google Gemini · Google ADK · Antigravity SDK · Google Cloud Run</span>
+    </div>
+  </section>
+
+  <!-- ==================== SLIDE 2: USER FLOW ==================== -->
+  <section class="slide">
+    <div class="top-bar"></div>
+
+    <div class="header">
+      <div class="brand">
+        <div class="mark">CF</div>
+        <span class="brand-title">CodeFlight</span>
+      </div>
+      <span class="slide-num">02 / User Flow</span>
+    </div>
+
+    <div>
+      <div class="hero-kicker">End-to-End Experience</div>
+      <h2>From repo setup to auditable scorecard in four steps.</h2>
+
+      <div class="flow-grid">
+        <div class="step-card">
+          <div>
+            <div class="step-num" style="background:#eff6ff; color:#1d4ed8;">1</div>
+            <div class="step-role">Organizer Portal</div>
+            <div class="step-title">Configure Assessment</div>
+            <p class="step-desc">
+              Company or university selects a role track, task type, and repository (starter or GitHub URL), then configures AI permissions.
+            </p>
+          </div>
+          <div class="step-meta">Output: Shareable Invite Code</div>
+        </div>
+
+        <div class="step-card">
+          <div>
+            <div class="step-num" style="background:#eef2ff; color:#4338ca;">2</div>
+            <div class="step-role">Platform Agent</div>
+            <div class="step-title">Inject Real Scenario</div>
+            <p class="step-desc">
+              A coding agent inspects the repo, injects realistic non-syntax defects or tasks, and locks ground truth &amp; hidden tests away from the candidate.
+            </p>
+          </div>
+          <div class="step-meta">Output: Isolated Sandbox + Ticket</div>
+        </div>
+
+        <div class="step-card">
+          <div>
+            <div class="step-num" style="background:#ecfdf5; color:#047857;">3</div>
+            <div class="step-role">Candidate Workspace</div>
+            <div class="step-title">Investigate &amp; Solve</div>
+            <p class="step-desc">
+              Candidate works in a clean cloud IDE with a real terminal, built-in AI chat &amp; coding agent, and optional Gemini API access for custom agent scripts.
+            </p>
+          </div>
+          <div class="step-meta">Output: Verified Patch + Action Log</div>
+        </div>
+
+        <div class="step-card">
+          <div>
+            <div class="step-num" style="background:#0f172a; color:#ffffff;">4</div>
+            <div class="step-role">Organizer Review</div>
+            <div class="step-title">Multi-Agent Verdict</div>
+            <p class="step-desc">
+              Hidden tests run automatically and a 3-judge AI panel delivers a transparent scorecard, human-vs-AI authorship split, and full action timeline.
+            </p>
+          </div>
+          <div class="step-meta">Output: Evidence-Backed Decision</div>
+        </div>
+      </div>
+
+      <div class="outcome-bar">
+        <div class="outcome-item">
+          <span class="outcome-val">Zero Answer Leakage</span>
+          <span class="outcome-lbl">Ground truth &amp; API keys stay strictly locked in the Control Plane</span>
+        </div>
+        <div class="outcome-item">
+          <span class="outcome-val">Full Engineering Freedom</span>
+          <span class="outcome-lbl">Code manually, collaborate with AI, or build custom agent loops</span>
+        </div>
+        <div class="outcome-item">
+          <span class="outcome-val">Complete Explainability</span>
+          <span class="outcome-lbl">Every score links back to exact prompts, commands, diffs &amp; tests</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <span>CodeFlight · Two-Portal User Flow (Organizer + Candidate)</span>
+      <span>Live working prototype · 4 tracks · 29 automated tests passing</span>
+    </div>
+  </section>
+
+  <!-- ==================== SLIDE 3: PLANNED ARCHITECTURE ==================== -->
+  <section class="slide">
+    <div class="top-bar"></div>
+
+    <div class="header">
+      <div class="brand">
+        <div class="mark">CF</div>
+        <span class="brand-title">CodeFlight</span>
+      </div>
+      <span class="slide-num">03 / Architecture</span>
+    </div>
+
+    <div>
+      <div class="hero-kicker">Cloud-Native Two-Plane Design</div>
+      <h2>Strict isolation between candidate workspace and AI evaluation.</h2>
+
+      <!-- Ultra-Clean Executive Vector Diagram -->
+      <div style="margin-top: 20px;">
+        <svg viewBox="0 0 1120 350" width="100%" height="auto" xmlns="http://www.w3.org/2000/svg" style="display:block;">
+          <!-- Left: Candidate Plane -->
+          <rect x="4" y="6" width="510" height="256" rx="16" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+          <text x="26" y="36" fill="#0f172a" font-size="13" font-weight="800" letter-spacing="0.8">CANDIDATE SANDBOX PLANE</text>
+          <text x="340" y="36" fill="#64748b" font-size="11.5" font-weight="600">Isolated · Zero Secrets</text>
+
+          <rect x="24" y="54" width="224" height="84" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+          <text x="40" y="80" fill="#0f172a" font-size="13.5" font-weight="700">Cloud Web IDE</text>
+          <text x="40" y="102" fill="#475569" font-size="11.5">Problem · Instructions · Files</text>
+          <text x="40" y="120" fill="#475569" font-size="11.5">Monaco Editor &amp; Git Diff</text>
+
+          <rect x="266" y="54" width="228" height="84" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+          <text x="282" y="80" fill="#0f172a" font-size="13.5" font-weight="700">Live Linux Terminal</text>
+          <text x="282" y="102" fill="#475569" font-size="11.5">Persistent PTY + tmux shell</text>
+          <text x="282" y="120" fill="#475569" font-size="11.5">Tests, CLI &amp; custom scripts</text>
+
+          <rect x="24" y="154" width="470" height="88" rx="12" fill="#eff6ff" stroke="#bfdbfe"/>
+          <text x="40" y="180" fill="#1e3a8a" font-size="13.5" font-weight="700">Candidate AI Toolkit</text>
+          <text x="40" y="202" fill="#1d4ed8" font-size="12" font-weight="600">AI Chat Assistant  ·  In-IDE Coding Agent  ·  Scoped Gemini API Proxy</text>
+          <text x="40" y="222" fill="#475569" font-size="11">Workspace-jailed tools &amp; budgeted API access for custom agentic workflows</text>
+
+          <!-- Security Divider -->
+          <line x1="556" y1="12" x2="556" y2="256" stroke="#e11d48" stroke-width="2" stroke-dasharray="6,6"/>
+          <rect x="520" y="112" width="72" height="36" rx="8" fill="#fff1f2" stroke="#fda4af"/>
+          <text x="556" y="134" text-anchor="middle" fill="#be123c" font-size="10.5" font-weight="800">403 WALL</text>
+
+          <!-- Right: Control & Multi-Agent Plane -->
+          <rect x="598" y="6" width="518" height="256" rx="16" fill="#f8fafc" stroke="#93c5fd" stroke-width="1.5"/>
+          <text x="620" y="36" fill="#1d4ed8" font-size="13" font-weight="800" letter-spacing="0.8">ORGANIZER CONTROL &amp; AGENT PLANE</text>
+          <text x="955" y="36" fill="#64748b" font-size="11.5" font-weight="600">Hidden · Server-Side</text>
+
+          <rect x="618" y="54" width="232" height="84" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+          <text x="634" y="80" fill="#0f172a" font-size="13.5" font-weight="700">Scenario &amp; Chaos Agent</text>
+          <text x="634" y="102" fill="#475569" font-size="11.5">Repo analysis, bug injection,</text>
+          <text x="634" y="120" fill="#475569" font-size="11.5">ground truth &amp; hidden tests</text>
+
+          <rect x="866" y="54" width="230" height="84" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+          <text x="882" y="80" fill="#0f172a" font-size="13.5" font-weight="700">Silent Observer Agents</text>
+          <text x="882" y="102" fill="#475569" font-size="11.5">Logs files, diffs, prompts &amp;</text>
+          <text x="882" y="120" fill="#475569" font-size="11.5">manual vs. AI authorship</text>
+
+          <rect x="618" y="154" width="478" height="88" rx="12" fill="#ecfdf5" stroke="#a7f3d0"/>
+          <text x="634" y="180" fill="#065f46" font-size="13.5" font-weight="700">Parallel 3-Judge Evaluation Panel + Synthesizer</text>
+          <text x="634" y="202" fill="#047857" font-size="12" font-weight="600">Root-Cause Rigor (35%)  ·  AI Collaboration (30%)  ·  Patch Safety (35%)</text>
+          <text x="634" y="222" fill="#475569" font-size="11">Executes hidden verification suite &amp; generates transparent Organizer Scorecard</text>
+
+          <!-- Bottom Google Stack Layer -->
+          <rect x="4" y="280" width="1112" height="62" rx="14" fill="#0f172a"/>
+          <text x="28" y="306" fill="#94a3b8" font-size="10.5" font-weight="700" letter-spacing="1.2">BUILT ON THE GOOGLE AI &amp; CLOUD STACK</text>
+          <text x="28" y="328" fill="#ffffff" font-size="13.5" font-weight="700">
+            Gemini API (2.5 Flash)   ·   Google ADK (Agent Orchestration)   ·   Antigravity SDK (Coding Agents)   ·   Google Cloud Run + Firestore + Secret Manager
+          </text>
+        </svg>
+      </div>
+    </div>
+
+    <div class="footer">
+      <span>CodeFlight · Planned Architecture &amp; Google Cloud Run Deployment</span>
+      <span>Stateless Containers · WebSocket Session Affinity · Modular &amp; Extensible</span>
+    </div>
+  </section>
+
+</body>
+</html>

@@ -1,0 +1,68 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: codeflight
+  labels:
+    app.kubernetes.io/name: codeflight-bugforge
+    app.kubernetes.io/component: unified-app
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "1"
+        autoscaling.knative.dev/maxScale: "1"
+        run.googleapis.com/sessionAffinity: "true"
+        run.googleapis.com/execution-environment: gen2
+        run.googleapis.com/cpu-throttling: "false"
+    spec:
+      containerConcurrency: 20
+      timeoutSeconds: 3600
+      containers:
+        - name: codeflight
+          image: REGION-docker.pkg.dev/PROJECT_ID/codeflight/codeflight:latest
+          ports:
+            - name: http1
+              containerPort: 8080
+          resources:
+            limits:
+              cpu: "2"
+              memory: 4Gi
+          env:
+            - name: ENVIRONMENT
+              value: production
+            - name: PERSISTENCE_BACKEND
+              value: local
+            - name: SQLITE_DB_PATH
+              value: /var/bugforge/control/bugforge.db
+            - name: PLANE_A_ROOT
+              value: /var/bugforge/control
+            - name: PLANE_B_ROOT
+              value: /var/bugforge/workspaces
+            - name: TEMPLATES_ROOT
+              value: /app/templates
+            - name: FRONTEND_DIST_DIR
+              value: /app/frontend_dist
+            - name: ADK_DEFAULT_MODEL
+              value: gemini-2.5-flash
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: bugforge-gemini-api-key
+                  key: latest
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /ready
+              port: 8080
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3

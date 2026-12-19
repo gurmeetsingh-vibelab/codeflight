@@ -1,0 +1,39 @@
+services:
+  bugforge-backend:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+    ports:
+      - "8081:8080"
+    environment:
+      PORT: "8080"
+      ENVIRONMENT: "local"
+      PERSISTENCE_BACKEND: "local"
+      SQLITE_DB_PATH: "/var/bugforge/control/bugforge.db"
+      PLANE_A_ROOT: "/var/bugforge/control"
+      PLANE_B_ROOT: "/var/bugforge/workspaces"
+      TEMPLATES_ROOT: "/app/templates"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - bugforge_control:/var/bugforge/control
+      - bugforge_workspaces:/var/bugforge/workspaces
+
+  bugforge-frontend:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.frontend
+    ports:
+      - "5173:8080"
+    environment:
+      PORT: "8080"
+      BACKEND_URL: "http://bugforge-backend:8080"
+    depends_on:
+      - bugforge-backend
+
+volumes:
+  bugforge_control:
+  bugforge_workspaces:

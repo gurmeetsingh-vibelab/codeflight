@@ -1,0 +1,22 @@
+# Cloud Build pipeline for Unified CodeFlight / BugForge Enterprise Cloud Run image
+steps:
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - "build"
+      - "-f"
+      - "deploy/Dockerfile.cloudrun"
+      - "--build-arg"
+      - "INSTALL_EXTRAS=${_INSTALL_EXTRAS}"
+      - "-t"
+      - "${_IMAGE}"
+      - "."
+
+images:
+  - "${_IMAGE}"
+
+substitutions:
+  _INSTALL_EXTRAS: "adk,gcp"
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: "E2_HIGHCPU_8"

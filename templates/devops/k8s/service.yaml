@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: billing-svc
+spec:
+  type: ClusterIP
+  selector:
+    app: billing-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080

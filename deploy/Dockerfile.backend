@@ -1,0 +1,61 @@
+# Multi-stage production Dockerfile for BugForge Enterprise Backend (Google Cloud Run)
+FROM python:3.11-slim AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+ARG INSTALL_EXTRAS="adk,gcp"
+
+WORKDIR /build
+COPY backend/ ./backend/
+
+RUN python -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
+    && if [ -n "${INSTALL_EXTRAS}" ]; then \
+         /opt/venv/bin/pip install --no-cache-dir "./backend[${INSTALL_EXTRAS}]" pytest pytest-asyncio pytest-randomly pyyaml PyJWT; \
+       else \
+         /opt/venv/bin/pip install --no-cache-dir "./backend" pytest pytest-asyncio pytest-randomly pyyaml PyJWT; \
+       fi
+
+FROM python:3.11-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:${PATH}" \
+    PORT=8080 \
+    ENVIRONMENT=production \
+    PLANE_A_ROOT=/var/bugforge/control \
+    PLANE_B_ROOT=/var/bugforge/workspaces \
+    TEMPLATES_ROOT=/app/templates
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git \
+    tmux \
+    curl \
+    procps \
+    && rm -rf /var/lib/apt/lists/*
+
+# Separate OS users & directories enforcing strict Two-Plane isolation (non-root runtime)
+RUN useradd --create-home --shell /bin/bash control \
+    && useradd --create-home --shell /bin/bash sandbox \
+    && mkdir -p /var/bugforge/control /var/bugforge/workspaces /app \
+    && chown -R control:control /var/bugforge/control /app \
+    && chmod 700 /var/bugforge/control \
+    && chown -R control:sandbox /var/bugforge/workspaces \
+    && chmod 770 /var/bugforge/workspaces
+
+WORKDIR /app
+COPY --from=builder /opt/venv /opt/venv
+COPY --chown=control:control backend/ ./backend/
+# Copy all 7 starter role tracks (sde, devops, security, qa, mlops, aiops, greenfield)
+COPY --chown=control:control templates/ ./templates/
+
+USER control
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD curl -fsS "http://127.0.0.1:${PORT}/ready" || exit 1
+
+CMD ["sh", "-c", "uvicorn app.main:app --app-dir /app/backend --host 0.0.0.0 --port ${PORT:-8080} --ws websockets --proxy-headers --forwarded-allow-ips='*'"]

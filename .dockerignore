@@ -1,0 +1,39 @@
+# Secrets and local environment files (NEVER include in container build context)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# VCS and editor metadata
+.git
+.gitignore
+.vscode
+.idea
+
+# Python local virtualenvs, caches, and build outputs
+.venv
+venv
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/*.egg-info
+.pytest_cache
+.pytest_tmp
+.ruff_cache
+.mypy_cache
+
+# Node / frontend local artifacts (rebuilt cleanly inside Docker)
+frontend/node_modules
+frontend/dist
+frontend/tsconfig.tsbuildinfo
+
+# Local runtime state, SQLite DBs, and candidate workspaces
+data/
+
+# Non-runtime docs, pitch decks, and test suites
+tests/
+docs/
+pitch_deck/
+.agents/
+pytest.ini
