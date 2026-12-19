@@ -28,8 +28,9 @@ frontend/node_modules
 frontend/dist
 frontend/tsconfig.tsbuildinfo
 
-# Local runtime state, SQLite DBs, and candidate workspaces
-data/
+# Local runtime state, SQLite DBs, and candidate workspaces (root /data only — keep frontend/src/data!)
+/data/
+!frontend/src/data/
 
 # Non-runtime docs, pitch decks, and test suites
 tests/

@@ -24,7 +24,7 @@ frontend/.vite/
 !.env.example
 *.pem
 *.key
-data/
+/data/
 *.db
 *.sqlite3
 *.log
