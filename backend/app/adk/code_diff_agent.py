@@ -312,33 +312,31 @@ class CodeDiffReviewAgent:
 
         if api_key and has_genai and diff_snapshot.unified_diff.strip():
             def _run_live_gemini_review() -> tuple[str, str]:
-                from google import genai  # type: ignore[import-untyped]
                 from google.genai import types  # type: ignore[import-untyped]
 
-                client = genai.Client(api_key=api_key)
+                from app.adk.genai_client import run_with_resilient_genai
+
                 cfg = types.GenerateContentConfig(
                     system_instruction=system_instructions,
                     response_mime_type="application/json",
                     temperature=0.2,
                 )
-                used_model = self.model
-                try:
-                    resp = client.models.generate_content(
-                        model=used_model,
+
+                def _call(client: object, target_model: str) -> str:
+                    resp = client.models.generate_content(  # type: ignore[attr-defined]
+                        model=target_model,
                         contents=prompt,
                         config=cfg,
                     )
-                except Exception as first_exc:
-                    if "NOT_FOUND" in str(first_exc) and used_model != "gemini-3.8-flash":
-                        used_model = "gemini-3.8-flash"
-                        resp = client.models.generate_content(
-                            model=used_model,
-                            contents=prompt,
-                            config=cfg,
-                        )
-                    else:
-                        raise
-                return (resp.text or "").strip(), used_model
+                    return (resp.text or "").strip()
+
+                text, used_model, _used_vertex = run_with_resilient_genai(
+                    api_key=api_key,
+                    requested_model=self.model,
+                    call_fn=_call,
+                    extra_fallbacks=("gemini-3.8-flash",),
+                )
+                return text, used_model
 
             try:
                 raw_json, used_model = await asyncio.to_thread(_run_live_gemini_review)

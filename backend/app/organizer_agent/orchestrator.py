@@ -271,10 +271,10 @@ async def _run_gemini_tool_loop(
     """Invoke live Gemini via Chats.create + send_message_stream with AFC & live text deltas."""
 
     def _execute() -> str:
-        from google import genai  # type: ignore[import-untyped]
         from google.genai import types  # type: ignore[import-untyped]
 
-        client = genai.Client(api_key=api_key)
+        from app.adk.genai_client import run_with_resilient_genai
+
         tools = _build_gemini_tools(toolbox, allow_writes=allow_writes)
 
         def _make_config() -> Any:
@@ -302,7 +302,8 @@ async def _run_gemini_tool_loop(
             )
         latest_user_text = current_user_message.strip()
 
-        def _stream_with_model(target_model: str) -> str:
+        def _stream_with_client(client: Any, target_model: str) -> str:
+            toolbox.check_cancelled()
             chat = client.chats.create(
                 model=target_model,
                 config=_make_config(),
@@ -322,19 +323,17 @@ async def _run_gemini_tool_loop(
                             logger.debug("on_text_delta callback failed: %s", cb_exc)
             return "".join(chunks).strip()
 
-        try:
-            return _stream_with_model(model)
-        except AgentRunCancelledError:
-            raise
-        except Exception as first_exc:
-            fallback_model = "gemini-3.8-flash" if allow_writes else "gemini-3.5-flash-lite"
-            if "NOT_FOUND" in str(first_exc) and model != fallback_model:
-                toolbox.check_cancelled()
-                toolbox.record_thought(
-                    f"Model '{model}' unavailable on this API key; retrying with {fallback_model}"
-                )
-                return _stream_with_model(fallback_model)
-            raise
+        preferred_fallback = ("gemini-3.8-flash",) if allow_writes else ("gemini-3.5-flash-lite",)
+        text, _used_model, _used_vertex = run_with_resilient_genai(
+            api_key=api_key,
+            requested_model=model,
+            call_fn=_stream_with_client,
+            extra_fallbacks=preferred_fallback,
+            on_model_fallback=lambda bad_m, next_m: toolbox.record_thought(
+                f"Model '{bad_m}' unavailable on this API key; retrying with {next_m}"
+            ),
+        )
+        return text
 
     try:
         text = await asyncio.to_thread(_execute)

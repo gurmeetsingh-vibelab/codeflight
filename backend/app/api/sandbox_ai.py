@@ -14,6 +14,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 
+from app.adk.genai_client import run_with_resilient_genai
 from app.api.deps import get_app_settings, get_collector, get_repo, get_session_or_404
 from app.middleware import ensure_session_not_expired
 from app.schemas.session import (
@@ -195,22 +196,28 @@ async def call_sandbox_gemini(
     used_live = False
     if effective_gemini_key and importlib.util.find_spec("google.genai") is not None:
         try:
-            from google import genai  # type: ignore[import-untyped]
             from google.genai import types  # type: ignore[import-untyped]
 
-            client = genai.Client(api_key=effective_gemini_key)
             config_kwargs: dict[str, object] = {}
             if payload.system_instruction:
                 config_kwargs["system_instruction"] = payload.system_instruction
             if payload.temperature is not None:
                 config_kwargs["temperature"] = payload.temperature
+            cfg = types.GenerateContentConfig(**config_kwargs) if config_kwargs else None
 
-            resp = client.models.generate_content(
-                model=resolved_model,
-                contents=assembled_prompt,
-                config=types.GenerateContentConfig(**config_kwargs) if config_kwargs else None,
+            def _call(client: object, target_model: str) -> str:
+                resp = client.models.generate_content(  # type: ignore[attr-defined]
+                    model=target_model,
+                    contents=assembled_prompt,
+                    config=cfg,
+                )
+                return resp.text or ""
+
+            text, resolved_model, _used_vertex = run_with_resilient_genai(
+                api_key=effective_gemini_key,
+                requested_model=resolved_model,
+                call_fn=_call,
             )
-            text = resp.text or ""
             used_live = True
         except Exception as exc:
             raise HTTPException(

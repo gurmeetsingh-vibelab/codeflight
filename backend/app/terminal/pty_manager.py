@@ -19,8 +19,10 @@ from pathlib import Path
 from app.logging_utils import get_logger
 from app.terminal.env_scrubber import build_scrubbed_pty_env
 from app.terminal.sandbox_posix import (
+    make_sandbox_preexec_fn,
     posix_subprocess_sandbox_kwargs,
     prepare_sandbox_dir,
+    resolve_sandbox_identity,
 )
 
 logger = get_logger("terminal.pty_manager", plane="PLANE_B")
@@ -47,13 +49,15 @@ class SessionTerminal:
         workspace_repo: Path,
         api_base_url: str | None = None,
         candidate_api_key: str | None = None,
+        sandboxed: bool = True,
     ) -> None:
         self.session_id = session_id
         self.workspace_repo = workspace_repo.resolve()
         self.api_base_url = api_base_url
         self.candidate_api_key = candidate_api_key
+        self.sandboxed = sandboxed
         self._scrollback: collections.deque[str] = collections.deque(maxlen=400)
-        self._posix_proc: asyncio.subprocess.Process | None = None
+        self._posix_proc: subprocess.Popen[bytes] | None = None
         self._win_proc: subprocess.Popen[bytes] | None = None
         self._master_fd: int | None = None
         self._use_posix_pty = os.name == "posix"
@@ -216,7 +220,7 @@ class SessionTerminal:
         """Start or reattach to the session shell."""
         async with self._lock:
             self._ensure_default_queue()
-            if self._use_posix_pty and self._master_fd is not None:
+            if self._use_posix_pty and self._master_fd is not None and self._posix_proc is not None and self._posix_proc.poll() is None:
                 return
             if not self._use_posix_pty and self._win_proc is not None and self._win_proc.poll() is None:
                 return
@@ -235,40 +239,79 @@ class SessionTerminal:
 
             read_fd: int
             if self._use_posix_pty:
+                import fcntl  # POSIX only
                 import pty  # POSIX only
                 import tempfile
+                import termios  # POSIX only
 
-                # Ensure candidate workspace & isolated per-session tmux socket dir belong to `sandbox`
-                session_root = self.workspace_repo.parent
-                prepare_sandbox_dir(session_root, mode=0o700)
                 tmux_session = f"bf_{self.session_id.replace('-', '')[:16]}"
                 tmux_tmp = Path(tempfile.gettempdir()) / f"bf_tmux_{tmux_session}"
                 tmux_tmp.mkdir(parents=True, exist_ok=True)
-                prepare_sandbox_dir(tmux_tmp, mode=0o700)
                 env["TMUX_TMPDIR"] = str(tmux_tmp)
+                env["PS1"] = "studio:\\W$ " if not self.sandboxed else "codeflight:\\W$ "
+
+                identity = resolve_sandbox_identity() if self.sandboxed else None
+                if identity is not None:
+                    prepare_sandbox_dir(self.workspace_repo.parent, mode=0o700)
+                    prepare_sandbox_dir(tmux_tmp, mode=0o700)
 
                 master_fd, slave_fd = pty.openpty()
+                if identity is not None:
+                    uid, gid = identity
+                    with contextlib.suppress(OSError):
+                        slave_name = os.ttyname(slave_fd)
+                        os.chown(slave_name, uid, gid)
+                        os.chmod(slave_name, 0o600)
+
                 tmux_bin = shutil.which("tmux")
                 # Dedicated per-session tmux server (-L) + no user config (-f /dev/null)
                 # prevents cross-session env/socket leakage between concurrent candidates.
                 cmd = (
                     [tmux_bin, "-L", tmux_session, "-f", "/dev/null", "new-session", "-A", "-s", tmux_session]
                     if tmux_bin
-                    else ["/bin/bash", "--noprofile", "--norc"]
+                    else ["/bin/bash", "--noprofile", "--norc", "-i"]
                 )
-                sandbox_kwargs = posix_subprocess_sandbox_kwargs()
+                rlimit_fn = make_sandbox_preexec_fn() if self.sandboxed else None
+
+                def _pty_preexec() -> None:
+                    os.setsid()
+                    with contextlib.suppress(OSError):
+                        fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
+                    if rlimit_fn is not None:
+                        rlimit_fn()
+
+                popen_kwargs: dict[str, object] = {
+                    "stdin": slave_fd,
+                    "stdout": slave_fd,
+                    "stderr": slave_fd,
+                    "cwd": str(self.workspace_repo),
+                    "env": env,
+                    "close_fds": True,
+                    "preexec_fn": _pty_preexec,
+                }
+                if identity is not None:
+                    uid, gid = identity
+                    popen_kwargs["user"] = uid
+                    popen_kwargs["group"] = gid
+                    popen_kwargs["extra_groups"] = []
+
                 self._tmux_socket = tmux_session if tmux_bin else None
                 self._tmux_tmp_dir = tmux_tmp
-                self._posix_proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdin=slave_fd,
-                    stdout=slave_fd,
-                    stderr=slave_fd,
-                    cwd=str(self.workspace_repo),
-                    env=env,
-                    **sandbox_kwargs,
-                )
-                os.close(slave_fd)
+
+                def _spawn_posix() -> subprocess.Popen[bytes]:
+                    return subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[arg-type]
+
+                try:
+                    # Use stdlib subprocess.Popen via to_thread (uvloop rejects user/group kwargs)
+                    self._posix_proc = await asyncio.to_thread(_spawn_posix)
+                except Exception:
+                    with contextlib.suppress(OSError):
+                        os.close(master_fd)
+                    raise
+                finally:
+                    with contextlib.suppress(OSError):
+                        os.close(slave_fd)
+
                 self._master_fd = master_fd
                 read_fd = master_fd
             else:
@@ -345,9 +388,13 @@ class SessionTerminal:
             with contextlib.suppress(OSError):
                 os.close(self._master_fd)
             self._master_fd = None
-        if self._posix_proc and self._posix_proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                self._posix_proc.terminate()
+        if self._posix_proc is not None:
+            if self._posix_proc.poll() is None:
+                with contextlib.suppress(OSError):
+                    self._posix_proc.terminate()
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    await asyncio.to_thread(self._posix_proc.wait, 2)
+            self._posix_proc = None
         tmux_socket = getattr(self, "_tmux_socket", None)
         tmux_tmp_dir = getattr(self, "_tmux_tmp_dir", None)
         if self._use_posix_pty and tmux_socket:
@@ -356,7 +403,7 @@ class SessionTerminal:
                 kill_env = {"PATH": os.environ.get("PATH", "")}
                 if tmux_tmp_dir is not None:
                     kill_env["TMUX_TMPDIR"] = str(tmux_tmp_dir)
-                sandbox_kwargs = posix_subprocess_sandbox_kwargs()
+                sandbox_kwargs = posix_subprocess_sandbox_kwargs() if self.sandboxed else {}
                 sandbox_kwargs.pop("preexec_fn", None)
                 with contextlib.suppress(OSError, subprocess.SubprocessError):
                     await asyncio.to_thread(
@@ -401,6 +448,7 @@ class TerminalRegistry:
         workspace_repo: Path,
         api_base_url: str | None = None,
         candidate_api_key: str | None = None,
+        sandboxed: bool = True,
     ) -> SessionTerminal:
         if session_id not in self._terminals:
             self._terminals[session_id] = SessionTerminal(
@@ -408,6 +456,7 @@ class TerminalRegistry:
                 workspace_repo,
                 api_base_url=api_base_url,
                 candidate_api_key=candidate_api_key,
+                sandboxed=sandboxed,
             )
         return self._terminals[session_id]
 

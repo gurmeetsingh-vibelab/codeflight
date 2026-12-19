@@ -523,10 +523,10 @@ async def _evaluate_with_gemini(
     )
 
     def _invoke() -> tuple[str, str]:
-        from google import genai  # type: ignore[import-untyped]
         from google.genai import types  # type: ignore[import-untyped]
 
-        client = genai.Client(api_key=api_key)
+        from app.adk.genai_client import run_with_resilient_genai
+
         cfg = types.GenerateContentConfig(
             system_instruction=system_instruction,
             response_mime_type="application/json",
@@ -537,24 +537,21 @@ async def _evaluate_with_gemini(
             contents.append(types.Part.from_bytes(data=audio_bytes, mime_type=audio_mime_type))
         contents.append(prompt)
 
-        used_model = primary_model
-        try:
-            resp = client.models.generate_content(
-                model=used_model,
+        def _call(client: object, target_model: str) -> str:
+            resp = client.models.generate_content(  # type: ignore[attr-defined]
+                model=target_model,
                 contents=contents,
                 config=cfg,
             )
-        except Exception as first_exc:
-            if "NOT_FOUND" in str(first_exc) and used_model != MODEL_TIER_LITE:
-                used_model = MODEL_TIER_LITE
-                resp = client.models.generate_content(
-                    model=used_model,
-                    contents=contents,
-                    config=cfg,
-                )
-            else:
-                raise
-        return (resp.text or "").strip(), used_model
+            return (resp.text or "").strip()
+
+        text, used_model, _used_vertex = run_with_resilient_genai(
+            api_key=api_key,
+            requested_model=primary_model,
+            call_fn=_call,
+            extra_fallbacks=(MODEL_TIER_LITE,),
+        )
+        return text, used_model
 
     try:
         raw_text, used_model = await asyncio.to_thread(_invoke)

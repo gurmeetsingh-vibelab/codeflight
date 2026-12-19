@@ -261,7 +261,6 @@ def _gemini_compact(
     model: str,
 ) -> tuple[str, list[str], list[str]]:
     """Invoke live Gemini with schema-enforced JSON output for semantic turn compaction."""
-    from google import genai  # type: ignore[import-untyped]
     from google.genai import types  # type: ignore[import-untyped]
 
     manual_lines = _extract_manual_summary_lines(existing_state.rolling_summary)
@@ -289,33 +288,27 @@ def _gemini_compact(
     prompt_parts.append(f"Archived Turns to Compact:\n{transcript[:12000]}")
     prompt = "\n\n".join(prompt_parts)
 
-    client = genai.Client(api_key=api_key)
+    from app.adk.genai_client import run_with_resilient_genai
+
     config = types.GenerateContentConfig(
         response_mime_type="application/json",
         response_schema=_CompactedTurnPayload,
         temperature=0.2,
     )
 
-    try:
-        response = client.models.generate_content(
-            model=model,
+    def _call(client: object, target_model: str) -> object:
+        return client.models.generate_content(  # type: ignore[attr-defined]
+            model=target_model,
             contents=prompt,
             config=config,
         )
-    except Exception as first_exc:
-        if "NOT_FOUND" in str(first_exc) and model != FALLBACK_GEMINI_MODEL:
-            logger.info(
-                "Compactor model '%s' unavailable (NOT_FOUND); retrying with %s",
-                model,
-                FALLBACK_GEMINI_MODEL,
-            )
-            response = client.models.generate_content(
-                model=FALLBACK_GEMINI_MODEL,
-                contents=prompt,
-                config=config,
-            )
-        else:
-            raise
+
+    response, _used_model, _used_vertex = run_with_resilient_genai(
+        api_key=api_key,
+        requested_model=model,
+        call_fn=_call,
+        extra_fallbacks=(FALLBACK_GEMINI_MODEL,),
+    )
 
     raw_text = (getattr(response, "text", None) or "").strip()
     if not raw_text:

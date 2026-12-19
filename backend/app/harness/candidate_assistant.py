@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 from pathlib import Path
 
+from app.adk.genai_client import run_with_resilient_genai
 from app.chaos.antigravity_sdk import run_antigravity_agent
 from app.config import Settings
 from app.harness.workspace_tools import (
@@ -82,26 +83,27 @@ async def _invoke_live_gemini_chat(
     prompt: str,
     api_key: str,
 ) -> str | None:
-    """Call Google Gemini via google-genai without blocking the async event loop."""
+    """Call Google Gemini via google-genai with automatic AQ/Vertex Express & model fallback."""
 
     def _run() -> str:
-        from google import genai  # type: ignore[import-untyped]
         from google.genai import types  # type: ignore[import-untyped]
 
-        client = genai.Client(api_key=api_key)
         cfg = types.GenerateContentConfig(system_instruction=system_instruction)
-        try:
-            resp = client.models.generate_content(model=model, contents=prompt, config=cfg)
-        except Exception as first_exc:
-            if "NOT_FOUND" in str(first_exc) and model != "gemini-3.5-flash-lite":
-                resp = client.models.generate_content(
-                    model="gemini-3.5-flash-lite",
-                    contents=prompt,
-                    config=cfg,
-                )
-            else:
-                raise
-        return (resp.text or "").strip()
+
+        def _call(client: object, target_model: str) -> str:
+            resp = client.models.generate_content(  # type: ignore[attr-defined]
+                model=target_model,
+                contents=prompt,
+                config=cfg,
+            )
+            return (resp.text or "").strip()
+
+        text, _resolved_model, _used_vertex = run_with_resilient_genai(
+            api_key=api_key,
+            requested_model=model,
+            call_fn=_call,
+        )
+        return text
 
     try:
         text = await asyncio.to_thread(_run)

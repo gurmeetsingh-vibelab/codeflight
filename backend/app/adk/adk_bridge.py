@@ -141,31 +141,50 @@ async def run_adk_structured_agent(
             return None
         return output_schema.model_validate_json(final_text)
 
-    try:
-        return await _invoke(resolved_model)
-    except Exception as exc:  # noqa: BLE001
-        if "NOT_FOUND" in str(exc) and resolved_model != "gemini-3.5-flash":
-            try:
+    from app.adk.genai_client import candidate_model_chain
+
+    models_to_try = candidate_model_chain(resolved_model)
+    last_exc: Exception | None = None
+    for idx, candidate_model in enumerate(models_to_try):
+        try:
+            return await _invoke(candidate_model)
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            msg = str(exc)
+            if (
+                idx == 0
+                and (settings.gemini_api_key or "").strip().startswith("AQ.")
+                and os.environ.get("GOOGLE_GENAI_USE_VERTEXAI") != "TRUE"
+                and any(
+                    tok in msg
+                    for tok in ("UNAUTHENTICATED", "API_KEY_INVALID", "API key not valid", "401", "403")
+                )
+            ):
+                os.environ["GOOGLE_GENAI_USE_VERTEXAI"] = "TRUE"
+                try:
+                    logger.info(
+                        "ADK agent %s switching AQ key to Vertex AI Express mode", agent_name
+                    )
+                    return await _invoke(candidate_model)
+                except Exception as retry_exc:  # noqa: BLE001
+                    last_exc = retry_exc
+                    msg = str(retry_exc)
+            if "NOT_FOUND" in msg or "404" in msg:
                 logger.info(
-                    "ADK agent %s retrying deprecated/unavailable model=%s with gemini-3.5-flash",
+                    "ADK agent %s model=%s unavailable; trying next fallback",
                     agent_name,
-                    resolved_model,
+                    candidate_model,
                 )
-                return await _invoke("gemini-3.5-flash")
-            except Exception as retry_exc:  # noqa: BLE001
-                logger.warning(
-                    "ADK agent %s retry failed (fallback=gemini-3.5-flash); using deterministic fallback: %s",
-                    agent_name,
-                    retry_exc,
-                )
-                return None
-        logger.warning(
-            "ADK agent %s live invocation failed (model=%s); using deterministic fallback: %s",
-            agent_name,
-            resolved_model,
-            exc,
-        )
-        return None
+                continue
+            break
+
+    logger.warning(
+        "ADK agent %s live invocation failed (model=%s); using deterministic fallback: %s",
+        agent_name,
+        resolved_model,
+        last_exc,
+    )
+    return None
 
 
 def build_adk_jury_topology(settings: Settings) -> dict[str, Any]:

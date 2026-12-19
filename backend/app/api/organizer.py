@@ -71,9 +71,17 @@ router = APIRouter(prefix="/api/v1/organizer", tags=["organizer"])
 
 
 @router.get("/ai-status")
-async def organizer_ai_status(request: Request) -> dict[str, object]:
+async def organizer_ai_status(request: Request, probe: bool = False) -> dict[str, object]:
     """Secret-safe live AI readiness check for Organizer Gemini Chat & ADK Jury."""
-    return get_ai_runtime_status(get_app_settings(request))
+    settings = get_app_settings(request)
+    status = get_ai_runtime_status(settings)
+    if probe:
+        from app.adk.genai_client import probe_live_gemini
+
+        status["live_probe"] = await asyncio.to_thread(
+            probe_live_gemini, settings.gemini_api_key, settings.adk_default_model
+        )
+    return status
 
 
 @router.get("/languages")

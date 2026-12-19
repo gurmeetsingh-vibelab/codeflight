@@ -67,6 +67,7 @@ async def organizer_terminal_websocket(websocket: WebSocket, assessment_id: str)
     term = terminals.get_or_create(
         session_id=f"org-{assessment_id}",
         workspace_repo=repo_dir,
+        sandboxed=False,
     )
     term.seed_banner_once(_build_workspace_banner(repo_dir))
     await term.ensure_started()
