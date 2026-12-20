@@ -144,6 +144,40 @@ body.resizing-row * {
   }
 }
 
+/* CodeFlight Live Voice Orb & Equalizer Animations */
+@keyframes cfVoiceBar {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes cfOrbPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.22);
+    opacity: 0.18;
+  }
+}
+
+.cf-voice-bar {
+  transform-origin: center;
+  animation: cfVoiceBar 0.85s ease-in-out infinite;
+}
+
+.cf-orb-ring {
+  animation: cfOrbPulse 1.8s ease-in-out infinite;
+}
+
 @media print {
   body,
   #root {

@@ -9,8 +9,7 @@ import {
   PanelRightClose,
   GitBranch,
   Sparkles,
-  Mic,
-  Headphones
+  Mic
 } from "lucide-react";
 import {
   WorkspaceTabHint,
@@ -30,6 +29,7 @@ import { CodeEditor, OpenTab } from "./CodeEditor";
 import { BottomConsole, ConsoleTab } from "./BottomConsole";
 import { AiStudioPanel } from "./AiStudioPanel";
 import { ScreenObserverControl } from "./ScreenObserverControl";
+import { CodeFlightVoiceIcon } from "./CodeFlightVoiceIcon";
 import { VoiceBriefingHost } from "./VoiceBriefingHost";
 import { VoiceVivaPanel } from "./VoiceVivaPanel";
 
@@ -494,16 +494,30 @@ export const WorkspaceLayout: React.FC<Props> = ({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => setHostOpen(true)}
-            title="Talk to Assessment Host for instructions, expectations, or format doubts"
-            className={`px-2.5 py-1 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition ${
+            onClick={() => {
+              if (hostOpen) {
+                handleBriefingFinished();
+                setHostOpen(false);
+              } else {
+                setHostOpen(true);
+              }
+            }}
+            title={
               hostOpen
-                ? "bg-indigo-50 border-indigo-300 text-indigo-700"
+                ? "Stop CodeFlight Live Voice Host"
+                : "Open CodeFlight Live Voice Host to ask anything about rules or format"
+            }
+            className={`px-2.5 py-1 rounded-full border text-xs font-semibold flex items-center gap-1.5 transition ${
+              hostOpen
+                ? "bg-slate-900 border-indigo-500/60 text-white shadow-xs"
                 : "bg-white hover:bg-slate-50 border-slate-200 text-slate-700"
             }`}
           >
-            <Headphones className="w-3.5 h-3.5 text-indigo-600" />
-            <span>Exam Host</span>
+            <CodeFlightVoiceIcon className="w-4 h-4 shrink-0" />
+            <span>{hostOpen ? "Voice Live" : "Voice Host"}</span>
+            {hostOpen && (
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            )}
           </button>
 
           <button
