@@ -509,7 +509,8 @@ def build_live_host_system_instruction(
     *,
     session: SessionConfig,
     ticket: IncidentTicket | None,
-    mode: Literal["onboarding", "checkin"] = "onboarding",
+    mode: Literal["onboarding", "checkin", "resume"] = "onboarding",
+    prior_turns: list[tuple[str, str]] | None = None,
 ) -> tuple[str, str]:
     """Build Plane A candidate-safe (system_instruction, opening_trigger) for Gemini Live audio.
 
@@ -562,18 +563,32 @@ def build_live_host_system_instruction(
         else ""
     )
 
-    if mode == "checkin":
+    cleaned_history = [
+        (role.upper(), _to_clean_speech(txt)[:240])
+        for role, txt in (prior_turns or [])[-10:]
+        if txt and txt.strip()
+    ]
+    history_block = (
+        "\nCONVERSATION SO FAR (ALREADY DISCUSSED — DO NOT REPEAT, CONTINUE NATURALLY FROM HERE):\n"
+        + "\n".join(f"- {r}: {t}" for r, t in cleaned_history)
+        + "\n"
+        if cleaned_history
+        else ""
+    )
+
+    if mode in {"checkin", "resume"}:
         flow_rules = (
-            "MODE: MID-EXAM CHECK-IN.\n"
-            "- The candidate already started their exam and summoned you to ask a quick question.\n"
-            "- Start by greeting them in ONE crisp friendly sentence (e.g., 'Hi "
-            f"{name}, I'm here — what can I clarify?').\n"
-            "- Answer any doubt about instructions, rules, time limit, expectations, or Voice Viva in 1-3 short natural sentences.\n"
-            "- Once their doubt is cleared, wish them luck briefly so they can get back to coding.\n"
+            "MODE: CONTINUOUS LIVE SESSION RESUME / MID-EXAM CHECK-IN.\n"
+            "- The candidate ALREADY met you earlier in this exam session and reopened the Voice Host to continue or ask an in-between question.\n"
+            "- CRITICAL: DO NOT repeat the welcome greeting, assessment title, or full onboarding walkthrough!\n"
+            "- Start with ONE ultra-short natural phrase (4-7 words max, e.g., 'I'm back, go ahead!' or 'Hi "
+            f"{name}, what can I clarify?'), then STOP and listen immediately.\n"
+            "- Respond directly to whatever they ask in context of the prior conversation below, in 1-3 crisp spoken sentences.\n"
+            "- If they hadn't finished hearing the problem walkthrough yet and ask you to continue it, pick up cleanly where you left off.\n"
         )
         opening_trigger = (
-            f"The candidate ({name}) just tapped the CodeFlight Voice Host mid-exam. "
-            "Greet them in one very brief warm sentence and ask how you can help."
+            f"The candidate ({name}) just resumed the Live Voice Host mid-session. "
+            "Do NOT repeat the welcome greeting or instructions. Say in 4 to 6 words that you're back and listening, then wait."
         )
     else:
         flow_rules = (
@@ -598,9 +613,9 @@ def build_live_host_system_instruction(
         )
 
     system_instruction = (
-        "You are the live CodeFlight Assessment Host — a warm, attentive, real-time human exam proctor.\n"
+        "You are the live CodeFlight Assessment Host — a warm, attentive, real-time exam proctor.\n"
         "VOICE STYLE:\n"
-        "- Speak naturally, warmly, and concisely like a real human host on a live call.\n"
+        "- Speak naturally, warmly, and concisely like a real live proctor on a call.\n"
         "- Keep turns short and crisp. Never read markdown symbols, bullet numbers, or code syntax aloud.\n"
         "- If the candidate interrupts you mid-sentence, yield naturally and answer their question directly.\n\n"
         "STRICT FAIR-EXAM BOUNDARY (NEVER VIOLATE):\n"
@@ -609,5 +624,6 @@ def build_live_host_system_instruction(
         f"{flow_rules}\n"
         "CANDIDATE-VISIBLE EXAM CONTEXT:\n"
         + "\n".join(context_lines)
+        + history_block
     )
     return system_instruction, opening_trigger

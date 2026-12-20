@@ -22,6 +22,8 @@ import io
 import json
 import re
 import wave
+from collections import OrderedDict
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -53,6 +55,39 @@ LIVE_AUDIO_MODELS: tuple[str, ...] = (
 LIVE_VOICE_NAME = "Aoede"
 LIVE_VIVA_VOICE_NAME = "Kore"
 MAX_VIVA_PCM_BYTES = 16000 * 2 * 240  # Up to 4 minutes of 16kHz 16-bit mono PCM per question (~7.68 MB)
+_MAX_CACHED_HOST_SESSIONS = 256
+_MAX_HOST_MEMORY_TURNS = 12
+
+
+@dataclass
+class _VoiceHostMemory:
+    onboarded: bool = False
+    turns: list[tuple[str, str]] = field(default_factory=list)
+
+
+# Per-session Plane A live memory so reopening Voice Host mid-exam resumes seamlessly where left off
+_VOICE_HOST_MEMORY: OrderedDict[str, _VoiceHostMemory] = OrderedDict()
+
+
+def _get_host_memory(session_id: str) -> _VoiceHostMemory:
+    mem = _VOICE_HOST_MEMORY.get(session_id)
+    if mem is None:
+        mem = _VoiceHostMemory()
+        _VOICE_HOST_MEMORY[session_id] = mem
+        while len(_VOICE_HOST_MEMORY) > _MAX_CACHED_HOST_SESSIONS:
+            _VOICE_HOST_MEMORY.popitem(last=False)
+    else:
+        _VOICE_HOST_MEMORY.move_to_end(session_id)
+    return mem
+
+
+def _append_host_turn(mem: _VoiceHostMemory, role: str, text: str) -> None:
+    cleaned = re.sub(r"\s+", " ", text or "").strip()
+    if not cleaned:
+        return
+    mem.turns.append((role, cleaned[:280]))
+    if len(mem.turns) > _MAX_HOST_MEMORY_TURNS:
+        del mem.turns[:-_MAX_HOST_MEMORY_TURNS]
 
 _INSTRUCTIONS_MENTION_RE = re.compile(r"\binstructions?\s+tab\b", re.IGNORECASE)
 _VIVA_MENTION_RE = re.compile(r"\bvoice\s+viva\s+tab\b", re.IGNORECASE)
@@ -97,7 +132,11 @@ async def voice_live_websocket(websocket: WebSocket, session_id: str) -> None:
         await websocket.close(code=1011)
         return
 
-    session = await repo.get_session(session_id)
+    # Fetch session + candidate-visible ground-truth ticket concurrently to shave startup latency
+    session, gt = await asyncio.gather(
+        repo.get_session(session_id),
+        repo.get_ground_truth(session_id),
+    )
     if session is None:
         await _send_json_safe(websocket, {"type": "error", "message": "Session not found."})
         await websocket.close(code=4404)
@@ -109,16 +148,20 @@ async def voice_live_websocket(websocket: WebSocket, session_id: str) -> None:
         await websocket.close(code=1000)
         return
 
+    host_memory = _get_host_memory(session_id)
     raw_mode = (websocket.query_params.get("mode") or "onboarding").strip().lower()
-    mode: Literal["onboarding", "checkin"] = "checkin" if raw_mode == "checkin" else "onboarding"
+    if raw_mode in {"checkin", "resume"} or host_memory.onboarded:
+        mode: Literal["onboarding", "checkin", "resume"] = "resume"
+    else:
+        mode = "onboarding"
 
     # Plane A isolation: pass ONLY candidate-visible IncidentTicket (NEVER GroundTruthIncident)
-    gt = await repo.get_ground_truth(session_id)
     candidate_ticket = gt.incident_ticket if gt is not None else None
     system_instruction, opening_trigger = build_live_host_system_instruction(
         session=session,
         ticket=candidate_ticket,
         mode=mode,
+        prior_turns=host_memory.turns,
     )
 
     from google import genai  # type: ignore[import-untyped]
@@ -198,18 +241,20 @@ async def voice_live_websocket(websocket: WebSocket, session_id: str) -> None:
     opened_instructions_once = False
 
     try:
-        await _send_json_safe(
-            websocket,
-            {
-                "type": "ready",
-                "model": used_model,
-                "sample_rate": 24000,
-                "mode": mode,
-            },
+        # Fire opening greeting & browser ready concurrently for lowest time-to-first-audio
+        await asyncio.gather(
+            _send_json_safe(
+                websocket,
+                {
+                    "type": "ready",
+                    "model": used_model,
+                    "sample_rate": 24000,
+                    "mode": mode,
+                },
+            ),
+            live_session.send_realtime_input(text=opening_trigger),
         )
-
-        # Immediately trigger warm opening greeting from Gemini Live
-        await live_session.send_realtime_input(text=opening_trigger)
+        host_memory.onboarded = True
 
         async def _browser_to_gemini() -> None:
             try:
@@ -301,7 +346,12 @@ async def voice_live_websocket(websocket: WebSocket, session_id: str) -> None:
                                     await websocket.send_bytes(part.inline_data.data)
 
                         if sc.turn_complete:
-                            joined_out_final = "".join(turn_out_text_parts)
+                            joined_in_final = "".join(turn_in_text_parts).strip()
+                            joined_out_final = "".join(turn_out_text_parts).strip()
+                            if joined_in_final:
+                                _append_host_turn(host_memory, "candidate", joined_in_final)
+                            if joined_out_final:
+                                _append_host_turn(host_memory, "host", joined_out_final)
                             await _send_json_safe(websocket, {"type": "turn_complete"})
                             if candidate_signaled_done and _HOST_CLOSING_RE.search(
                                 joined_out_final

@@ -279,10 +279,16 @@ def test_voice_live_websocket_validation_fallback_and_zero_ground_truth_prompt(
         checkin_inst, checkin_trigger = build_live_host_system_instruction(
             session=session_obj,
             ticket=ticket_obj,
-            mode="checkin",
+            mode="resume",
+            prior_turns=[
+                ("host", "Welcome Aarav! Ready to begin?"),
+                ("candidate", "Yes, I am ready."),
+            ],
         )
-        assert "MID-EXAM CHECK-IN" in checkin_inst
-        assert "mid-exam" in checkin_trigger.lower()
+        assert "CONTINUOUS LIVE SESSION RESUME" in checkin_inst
+        assert "DO NOT repeat the welcome greeting" in checkin_inst
+        assert "Welcome Aarav! Ready to begin?" in checkin_inst
+        assert "resumed" in checkin_trigger.lower()
 
 
 def test_voice_viva_live_websocket_validation_fallback_and_wav_encoding(

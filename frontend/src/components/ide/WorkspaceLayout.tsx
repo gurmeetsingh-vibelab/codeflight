@@ -186,19 +186,47 @@ export const WorkspaceLayout: React.FC<Props> = ({
     }
   });
 
+  // Brief 1-2s entry veil so workspace files & Live Voice Host are ALREADY live the moment IDE reveals
+  const [filesBootstrapped, setFilesBootstrapped] = useState<boolean>(false);
+  const [voiceHostReady, setVoiceHostReady] = useState<boolean>(() => !hostOpen);
+  const [entryVeilVisible, setEntryVeilVisible] = useState<boolean>(() => hostOpen);
+
   useEffect(() => {
+    const isFresh = (() => {
+      try {
+        return window.sessionStorage.getItem(`codeflight_briefing_done_${session.session_id}`) !== "1";
+      } catch {
+        return true;
+      }
+    })();
     setRightOpen(hasRightPanel);
     setRightPanelTab(hasAiAssistant ? "assistant" : "voice");
     setVoiceCounts({
       answered: 0,
       total: session.voice_viva_questions?.length ?? 0
     });
-    try {
-      setHostOpen(window.sessionStorage.getItem(`codeflight_briefing_done_${session.session_id}`) !== "1");
-    } catch {
-      setHostOpen(true);
-    }
+    setHostOpen(isFresh);
+    setFilesBootstrapped(false);
+    setVoiceHostReady(!isFresh);
+    setEntryVeilVisible(isFresh);
   }, [session.session_id, hasAiAssistant, hasRightPanel, session.voice_viva_questions?.length]);
+
+  // Dismiss readiness veil immediately when BOTH files + Voice Host are ready (or hard 2.1s max ceiling)
+  useEffect(() => {
+    if (!entryVeilVisible) return;
+    if (filesBootstrapped && voiceHostReady) {
+      setEntryVeilVisible(false);
+      return;
+    }
+    const maxCapTimer = window.setTimeout(() => {
+      setEntryVeilVisible(false);
+    }, 2100);
+    return () => window.clearTimeout(maxCapTimer);
+  }, [entryVeilVisible, filesBootstrapped, voiceHostReady]);
+
+  const handleVoiceHostReady = useCallback(() => {
+    setVoiceHostReady(true);
+  }, []);
 
   const handleBriefingFinished = useCallback(() => {
     try {
@@ -284,6 +312,10 @@ export const WorkspaceLayout: React.FC<Props> = ({
         }
       } catch (err) {
         console.error("Failed to load workspace file tree:", err);
+      } finally {
+        if (!cancelled) {
+          setFilesBootstrapped(true);
+        }
       }
     }
 
@@ -866,7 +898,43 @@ export const WorkspaceLayout: React.FC<Props> = ({
           ))}
       </div>
 
-      {/* Agent 1: Human-like Voice Assessment Host / Proctor */}
+      {/* Brief 1-2s Live Exam Readiness Transition (lifts the exact moment Voice Host + IDE are live!) */}
+      {entryVeilVisible && (
+        <div className="fixed inset-0 z-40 bg-slate-950/88 backdrop-blur-md flex flex-col items-center justify-center p-6 text-white select-none">
+          <div className="w-full max-w-sm rounded-3xl bg-slate-900/90 border border-white/10 p-7 text-center space-y-5 shadow-2xl">
+            <div className="relative w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-slate-800 via-slate-900 to-indigo-950 border border-white/20 flex items-center justify-center">
+              <span className="absolute inset-0 rounded-2xl cf-orb-ring bg-indigo-500/35 pointer-events-none" />
+              <CodeFlightVoiceIcon className="relative w-8 h-8" />
+            </div>
+
+            <div className="space-y-1.5">
+              <h2 className="text-base font-semibold tracking-tight text-white">
+                Preparing Your Live Exam Session
+              </h2>
+              <p className="text-xs text-slate-400">
+                Connecting isolated cloud sandbox &amp; live CodeFlight Voice Proctor...
+              </p>
+            </div>
+
+            <div className="space-y-2 text-left text-[11.5px] bg-white/[0.03] border border-white/10 rounded-xl px-3.5 py-3">
+              <div className="flex items-center justify-between text-slate-300">
+                <span>Workspace repository &amp; terminal</span>
+                <span className={filesBootstrapped ? "text-emerald-400 font-semibold" : "text-indigo-300"}>
+                  {filesBootstrapped ? "Ready" : "Loading..."}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-slate-300">
+                <span>Live Voice Exam Host</span>
+                <span className={voiceHostReady ? "text-emerald-400 font-semibold" : "text-indigo-300"}>
+                  {voiceHostReady ? "Connected" : "Connecting..."}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Agent 1: Real-Time CodeFlight Live Voice Proctor */}
       <VoiceBriefingHost
         session={session}
         assessmentTitle={assessmentTitle}
@@ -874,6 +942,7 @@ export const WorkspaceLayout: React.FC<Props> = ({
         onClose={() => setHostOpen(false)}
         onOpenWorkspaceTab={handleHostOpenWorkspaceTab}
         onBriefingFinished={handleBriefingFinished}
+        onReady={handleVoiceHostReady}
       />
 
       {/* Slim 22px Status Bar */}

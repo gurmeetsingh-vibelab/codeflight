@@ -379,7 +379,7 @@ export class GeminiLiveMicStreamer {
 
 export function buildVoiceLiveWsUrl(
   sessionId: string,
-  mode: "onboarding" | "checkin"
+  mode: "onboarding" | "checkin" | "resume"
 ): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   return `${protocol}//${window.location.host}/ws/voice-live/${encodeURIComponent(

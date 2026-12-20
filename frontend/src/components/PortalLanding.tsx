@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  Activity,
   ArrowRight,
   Bot,
   Building2,
@@ -10,13 +11,16 @@ import {
   Cpu,
   Eye,
   FileCheck2,
+  FileDiff,
   FolderGit2,
+  GitBranch,
   GraduationCap,
   Layers,
   Lock,
   Mic,
   Scale,
   ShieldCheck,
+  Sliders,
   Sparkles,
   Terminal,
   TerminalSquare,
@@ -32,71 +36,150 @@ interface Props {
 const CAPABILITIES = [
   { label: "14+ Languages & Polyglot Runtimes", icon: Code2 },
   { label: "15 Industry & University Tracks", icon: Layers },
-  { label: "Gemini 4 Live Voice Host & Viva", icon: Mic },
-  { label: "Two-Plane Security Isolation", icon: ShieldCheck },
-  { label: "3-Judge Google ADK Jury", icon: Scale }
+  { label: "Google Antigravity Authoring Agent", icon: Cpu },
+  { label: "Gemini 4 Live Proctor & Voice Viva", icon: Mic },
+  { label: "Two-Plane Sandbox Isolation", icon: ShieldCheck },
+  { label: "Multi-Agent Evaluation Jury", icon: Scale }
 ] as const;
 
 const USP_COMPARISON = [
   {
-    dimension: "AI-Era Realism",
-    traditional: "Bans AI tools (unrealistic) or ignores how candidates actually work with LLMs.",
+    dimension: "Scenario Authoring & Realism",
+    traditional: "Fixed bank of artificial algorithm puzzles that never reflect real software engineering.",
     codeflight:
-      "Embraces governed AI collaboration with scoped prompt budgets, sandboxed API proxy keys, and live Prompt-Fluency telemetry."
+      "Google Antigravity Coding Agent builds new greenfield projects from scratch, authors custom problems, imports any GitHub repo, or injects realistic runtime defects with hidden verification suites."
   },
   {
-    dimension: "Anti-Cheating & Authenticity",
-    traditional: "Static algorithm puzzles leak online; anyone can paste AI code without understanding it.",
+    dimension: "AI-Era Engineering Reality",
+    traditional: "Bans AI tools (unrealistic & easily bypassed) or ignores how engineers actually work with LLMs.",
     codeflight:
-      "Antigravity Chaos Agent injects unique runtime defects into real repos + real-time Gemini Live Voice Viva proves true code comprehension."
+      "Supports governed AI collaboration with configurable prompt/token budgets, isolated proxy API keys, and dedicated Prompt-Fluency evaluation."
   },
   {
-    dimension: "Sandbox & Answer Security",
-    traditional: "Flat test runners risk leaking hidden test suites or API credentials to candidates.",
+    dimension: "Integrity & Oral Proof",
+    traditional: "Static answers leak online quickly; candidates paste AI-generated code they cannot explain.",
     codeflight:
-      "Strict Two-Plane Isolation (Plane A Control vs. POSIX-jailed Plane B IDE) keeps Ground Truth, hidden suites, and keys completely unreachable."
+      "Unique repo scenarios paired with a real-time Gemini 4 Live Technical Voice Viva prove authentic code ownership and deep architectural reasoning."
   },
   {
-    dimension: "Evaluation Signal",
-    traditional: "Opaque pass/fail unit-test percentages with zero visibility into debugging process.",
+    dimension: "Two-Plane Security Isolation",
+    traditional: "Single-plane test runners risk leaking hidden tests, answer keys, or upstream credentials.",
     codeflight:
-      "3-Judge Parallel Google ADK Jury grades root-cause reasoning, diff quality, AI verification discipline, and oral defense with full evidence."
+      "Strict Two-Plane Architecture (Plane A Control & Evaluation vs. POSIX-jailed Plane B IDE) ensures Ground Truth, hidden suites, and API keys never enter candidate workspaces."
   },
   {
-    dimension: "Candidate Experience",
-    traditional: "Cold static form with confusing instructions and abrupt automated timers.",
+    dimension: "Evaluation & Candidate Experience",
+    traditional: "Cold static form delivering only an opaque unit-test pass percentage.",
     codeflight:
-      "Human-like floating Gemini Live Exam Host welcomes, explains expectations (zero spoilers), and transitions into a live Technical Viva."
+      "Live Exam Proctor guides onboarding & clarifies rules (zero spoilers), while a 3-Agent Evaluation Jury (built on Google ADK & Gemini) delivers full evidence-backed scorecards."
+  }
+] as const;
+
+const TELEMETRY_SIGNALS = [
+  {
+    title: "Terminal & Execution Timeline",
+    description:
+      "Captures every shell command, compiler run, test execution, and debugging iteration inside the isolated cloud terminal.",
+    icon: Terminal
+  },
+  {
+    title: "Line-by-Line Git Diffs & Code Changes",
+    description:
+      "Snapshots clean baseline commits and tracks every file edit, refactor, and final unified git diff across the workspace.",
+    icon: FileDiff
+  },
+  {
+    title: "Candidate Actions & AI Prompt Telemetry",
+    description:
+      "Logs how candidates prompt the governed AI assistant, enforce budgets, review patches before applying, and iterate toward fixes.",
+    icon: Activity
+  },
+  {
+    title: "Consented Visual Workspace Context",
+    description:
+      "Continuous Plane A Screen Observer records consented visual IDE focus transitions without ever exposing control-plane state.",
+    icon: Eye
+  },
+  {
+    title: "Recorded Live Voice Viva Audio",
+    description:
+      "Persists real playable .wav audio recordings and verbatim transcripts from the live Technical Viva for committee playback.",
+    icon: Mic
+  },
+  {
+    title: "Hidden Plane A Verification Suite",
+    description:
+      "Executes unseen deterministic unit, integration, and edge-case test suites against the candidate's final repository on submit.",
+    icon: ShieldCheck
+  }
+] as const;
+
+const SCORING_PILLARS = [
+  {
+    weight: "Deterministic Tests",
+    title: "Hidden Verification Suite",
+    description:
+      "Unseen automated tests in Plane A verify functional correctness, concurrency/edge cases, and zero regressions."
+  },
+  {
+    weight: "Agent 1 · Reasoning",
+    title: "Root-Cause & Systems Diagnosis",
+    description:
+      "Evaluates investigative sequence, log/test hypothesis discipline, and architectural accuracy against scenario ground truth."
+  },
+  {
+    weight: "Agent 2 · Craft",
+    title: "Code Quality & Git Diff Review",
+    description:
+      "Reviews the actual git diff for clean abstractions, safety, maintainability, boundary handling, and production readiness."
+  },
+  {
+    weight: "Agent 3 · AI Era",
+    title: "AI-Collaboration & Prompt Fluency",
+    description:
+      "Measures how effectively the candidate directs, critiques, and verifies AI assistance instead of blindly copy-pasting."
+  },
+  {
+    weight: "Oral Defense",
+    title: "Live Voice Viva Comprehension",
+    description:
+      "Grades spoken walkthroughs of the candidate's own code diff, trade-off explanations, and real-time follow-up depth."
+  },
+  {
+    weight: "Final Synthesis",
+    title: "Calibrated Synthesizer Verdict",
+    description:
+      "Combines all weighted rubric scores, evidence traces, and governance audits into a clear Hire / Academic Scorecard."
   }
 ] as const;
 
 const MULTI_AGENT_CARDS = [
   {
-    badge: "Authoring & Chaos",
-    title: "Antigravity Workspace & Chaos Agent",
+    badge: "Google Antigravity",
+    title: "Antigravity Workspace & Authoring Agent",
     description:
-      "Inspects any GitHub repo, uploaded folder, or starter workspace to scaffold real scenarios, inject non-trivial behavioral bugs, and synthesize hidden verification suites.",
+      "Creates brand-new greenfield projects from scratch, authors custom problems, inspects imported repos, injects non-trivial defects, and generates hidden verification tests.",
     icon: Cpu
   },
   {
-    badge: "Real-Time Native Audio",
-    title: "Gemini 4 Live Voice Team",
+    badge: "Gemini 4 Live Audio",
+    title: "Live Exam Proctor & Viva Team",
     description:
-      "Two distinct live voice agents: a movable Exam Host for onboarding & zero-spoiler Q&A, plus a Technical Interviewer conducting code-grounded oral Viva defense with WAV capture.",
+      "Two dedicated real-time voice agents for every exam session: a Live Exam Proctor for onboarding & rules Q&A (zero spoilers) and a Technical Interviewer for oral code defense.",
     icon: Mic
   },
   {
-    badge: "Plane A Telemetry",
-    title: "Execution, AI & Screen Observers",
+    badge: "Plane A Observers",
+    title: "Telemetry, Diff & Focus Observers",
     description:
-      "Continuously tracks terminal commands, git diffs, AI prompt iteration habits, and consented visual focus signals strictly inside Plane A.",
+      "Continuously observes terminal execution, code diffs, AI prompt habits, and consented visual workspace activity inside an isolated control plane.",
     icon: Eye
   },
   {
-    badge: "Google ADK Evaluation",
-    title: "3-Judge Parallel Jury & Synthesizer",
+    badge: "Google ADK + Gemini",
+    title: "3-Agent Evaluation Jury & Synthesizer",
     description:
-      "Independent Diagnostic, Code-Quality, and AI-Collaboration Judges score evidence in parallel and synthesize calibrated Hire/Academic scorecards.",
+      "Best-in-class multi-agent evaluator built on Google ADK and Gemini models — running parallel specialist agents with organizer-customizable rubrics in Agent Studio.",
     icon: Scale
   }
 ] as const;
@@ -104,30 +187,30 @@ const MULTI_AGENT_CARDS = [
 const WORKFLOW_STEPS = [
   {
     number: "01",
-    title: "Stage & Inject",
+    title: "Build or Import Scenario",
     description:
-      "Import a GitHub repo, upload a folder, or pick a track template. Customize rules, AI budgets, Viva questions, and hidden tests in Organizer Studio.",
+      "Create a new project from scratch with the Antigravity Studio Agent, upload a folder, clone a GitHub repo, or pick from 15 industry & university tracks.",
     icon: FolderGit2
   },
   {
     number: "02",
-    title: "Live Voice Onboarding",
+    title: "Live Exam Onboarding",
     description:
-      "Candidates join with one invite code. The movable CodeFlight Voice Host greets them live, walks through instructions, and clears rules doubts with zero spoilers.",
+      "Candidates join with one invite code. The Live Exam Proctor welcomes them, explains the problem & expectations, and answers format doubts without revealing hints.",
     icon: Mic
   },
   {
     number: "03",
-    title: "Build, Debug & Defend",
+    title: "Code, Test & Defend Live",
     description:
-      "Candidates diagnose and fix real code in a cloud Monaco IDE + isolated terminal, collaborate with governed AI, and defend their solution in a Live Voice Viva.",
+      "Candidates solve real tasks in a cloud Monaco IDE + isolated terminal with governed AI tools, then complete a real-time Gemini Live Voice Viva.",
     icon: TerminalSquare
   },
   {
     number: "04",
-    title: "ADK Jury Scorecard",
+    title: "Multi-Agent Scorecard",
     description:
-      "Hidden tests execute automatically while the 3-Judge ADK Jury produces an evidence-backed report with git diffs, playable Viva audio, and coaching/hiring insights.",
+      "Hidden tests run automatically while our Multi-Agent Evaluation Jury synthesizes git diffs, telemetry, and playable Viva audio into an evidence-backed report.",
     icon: FileCheck2
   }
 ] as const;
@@ -152,12 +235,15 @@ export const PortalLanding: React.FC<Props> = ({ onSelectOrganizer, onSelectCand
           </div>
         </a>
 
-        <div className="hidden lg:flex items-center gap-6 text-xs font-medium text-slate-600">
+        <div className="hidden lg:flex items-center gap-5 text-xs font-medium text-slate-600">
           <a href="#why-codeflight" className="hover:text-slate-950 transition">
             Why CodeFlight
           </a>
           <a href="#use-cases" className="hover:text-slate-950 transition">
             Industries &amp; Universities
+          </a>
+          <a href="#scoring-telemetry" className="hover:text-slate-950 transition">
+            Telemetry &amp; Scoring
           </a>
           <a href="#architecture" className="hover:text-slate-950 transition">
             Multi-Agent Engine
@@ -192,8 +278,10 @@ export const PortalLanding: React.FC<Props> = ({ onSelectOrganizer, onSelectCand
       <section className="space-y-10">
         <div className="max-w-3xl mx-auto text-center space-y-5">
           <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-white border border-[#e4e7ec] shadow-[0_1px_2px_rgba(16,24,40,0.03)] text-[11px] font-medium text-slate-600">
-            <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-            <span>Powered by Google ADK · Gemini 4 Live · Two-Plane Cloud Run Sandboxes</span>
+            <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+            <span>
+              Powered by Google Antigravity · Gemini 4 Live · Multi-Agent Google ADK · Cloud Run Sandboxes
+            </span>
           </div>
 
           <h1 className="text-4xl sm:text-[50px] font-semibold tracking-[-0.03em] text-slate-950 leading-[1.08]">
@@ -204,11 +292,13 @@ export const PortalLanding: React.FC<Props> = ({ onSelectOrganizer, onSelectCand
           </h1>
 
           <p className="text-[15px] sm:text-[16.5px] text-slate-600 leading-relaxed max-w-2xl mx-auto">
-            Static coding puzzles are broken in the age of LLMs. CodeFlight places candidates and
-            students inside <strong className="font-semibold text-slate-800">real codebases</strong>,
-            an isolated cloud IDE &amp; terminal, governed AI tooling, and a{" "}
-            <strong className="font-semibold text-slate-800">real-time Gemini Live Voice Viva</strong>{" "}
-            — scored objectively by a 3-Judge Google ADK Jury.
+            Static coding puzzles are broken in the AI era. CodeFlight empowers teams and faculty to
+            build <strong className="font-semibold text-slate-800">custom projects, real-repo challenges, and debugging exams</strong>{" "}
+            in isolated cloud workspaces — complete with a{" "}
+            <strong className="font-semibold text-slate-800">Live Voice Proctor &amp; Technical Viva</strong>{" "}
+            and a{" "}
+            <strong className="font-semibold text-slate-800">Multi-Agent Evaluation Jury</strong>{" "}
+            built on Google ADK and Gemini models.
           </p>
 
           {/* Capability Strip */}
@@ -238,7 +328,7 @@ export const PortalLanding: React.FC<Props> = ({ onSelectOrganizer, onSelectCand
                   <Building2 className="w-5 h-5" />
                 </div>
                 <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 text-[10.5px] font-semibold">
-                  Plane A · Control &amp; Jury
+                  Plane A · Authoring &amp; Evaluation
                 </span>
               </div>
 
@@ -252,21 +342,22 @@ export const PortalLanding: React.FC<Props> = ({ onSelectOrganizer, onSelectCand
               </div>
 
               <p className="text-sm text-slate-600 leading-relaxed">
-                Author real-repo assessments with our Antigravity Studio Agent, govern candidate AI
-                usage, preview exams in a separate tab, and inspect 3-Judge ADK Scorecards.
+                Build greenfield projects, author custom coding challenges, or import real
+                repositories with the Google Antigravity Studio Agent — then govern AI budgets and
+                review full Multi-Agent Scorecards.
               </p>
 
               <ul className="space-y-2 text-xs text-slate-500">
                 <li className="flex items-start gap-2">
                   <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
                   <span>
-                    Ingest GitHub repos, local project folders, or 15 pre-built industry &amp; CS templates
+                    Build new projects from scratch, upload folders, clone GitHub repos, or inject realistic defects
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
                   <span>
-                    Configure prompt budgets, hidden tests, Voice Viva depth, and custom Agent Studio rubrics
+                    Customize rubrics, Agent Studio models &amp; SKILL.md, hidden tests, and Voice Viva questions
                   </span>
                 </li>
               </ul>
@@ -303,21 +394,21 @@ export const PortalLanding: React.FC<Props> = ({ onSelectOrganizer, onSelectCand
               </div>
 
               <p className="text-sm text-slate-600 leading-relaxed">
-                Enter your invite code to step into a zero-setup browser IDE with a real POSIX
-                terminal, live Gemini Voice Host, governed AI assistant, and oral Voice Viva.
+                Enter your invite code to step into a zero-setup browser IDE with an isolated
+                POSIX terminal, Live Voice Exam Proctor, governed AI assistant, and oral Voice Viva.
               </p>
 
               <ul className="space-y-2 text-xs text-slate-500">
                 <li className="flex items-start gap-2">
                   <Check className="w-3.5 h-3.5 text-indigo-600 shrink-0 mt-0.5" />
                   <span>
-                    Multi-tab Monaco editor, live git diffs, polyglot runtimes (Python, Node, Go, Java, C/C++)
+                    Multi-tab Monaco editor, live git diffs, polyglot runtimes (Python, Node, Go, Java, C/C++, SQL)
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <Check className="w-3.5 h-3.5 text-indigo-600 shrink-0 mt-0.5" />
                   <span>
-                    Movable Gemini Live Voice Host for doubts &amp; real-time oral code defense Viva
+                    Real-time Gemini Live Exam Proctor for session onboarding &amp; Live Technical Viva defense
                   </span>
                 </li>
               </ul>
@@ -338,19 +429,21 @@ export const PortalLanding: React.FC<Props> = ({ onSelectOrganizer, onSelectCand
             Unique Value Proposition
           </div>
           <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-950">
-            Why CodeFlight outperforms legacy coding tests.
+            Why CodeFlight outperforms legacy coding assessments.
           </h2>
           <p className="text-sm text-slate-600 leading-relaxed">
-            Legacy platforms were designed before generative AI existed. CodeFlight is purpose-built
-            from day one to measure authentic engineering skill, architectural judgment, and
-            verifiable comprehension.
+            Legacy platforms were built before AI coding assistants existed. CodeFlight evaluates
+            the full modern engineering lifecycle — from project creation and debugging to governed
+            AI collaboration and live oral code defense.
           </p>
         </div>
 
         <div className="bg-white border border-[#e4e7ec] rounded-2xl overflow-hidden shadow-[0_2px_10px_rgba(16,24,40,0.04)]">
           <div className="grid grid-cols-1 md:grid-cols-12 bg-slate-50/90 border-b border-[#e4e7ec] px-5 py-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             <div className="md:col-span-3">Dimension</div>
-            <div className="md:col-span-4 hidden md:block">Traditional Platforms (LeetCode / HackerRank)</div>
+            <div className="md:col-span-4 hidden md:block">
+              Traditional Platforms (LeetCode / HackerRank)
+            </div>
             <div className="md:col-span-5 hidden md:flex items-center gap-1.5 text-indigo-700">
               <CodeFlightVoiceIcon className="w-3.5 h-3.5" />
               <span>CodeFlight Platform</span>
@@ -387,11 +480,12 @@ export const PortalLanding: React.FC<Props> = ({ onSelectOrganizer, onSelectCand
             Industries &amp; Academia
           </div>
           <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-950">
-            One platform built for both technical hiring and university exams.
+            Built for both enterprise engineering hiring and university exams.
           </h2>
           <p className="text-sm text-slate-600 leading-relaxed">
-            Whether you&apos;re hiring Staff Engineers or grading 500 Computer Science capstones,
-            CodeFlight scales rigorous hands-on evaluation with verifiable oral proof.
+            Whether evaluating Staff Engineers on live production services or grading hundreds of
+            Computer Science capstones, CodeFlight delivers authentic hands-on rigor with verifiable
+            oral defense.
           </p>
         </div>
 
@@ -410,11 +504,12 @@ export const PortalLanding: React.FC<Props> = ({ onSelectOrganizer, onSelectCand
 
               <div>
                 <h3 className="text-xl font-semibold tracking-tight text-slate-950">
-                  Hire engineers who can actually debug, ship &amp; govern AI.
+                  Hire engineers who design, debug, ship &amp; govern AI.
                 </h3>
                 <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed mt-2">
                   Replace noisy whiteboard trivia and unproctored take-homes with realistic
-                  production incidents tailored to your exact tech stack.
+                  feature builds, system design tasks, and production debugging tailored to your
+                  exact stack.
                 </p>
               </div>
 
@@ -422,29 +517,29 @@ export const PortalLanding: React.FC<Props> = ({ onSelectOrganizer, onSelectCand
                 <li className="flex items-start gap-2.5">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                   <span>
-                    <strong className="font-semibold text-slate-900">Role-Specific Real Repos:</strong>{" "}
-                    SDE, Full-Stack, DevOps/IaC, Security, Data Engineering, QA &amp; MLOps tracks — or clone your own repository.
+                    <strong className="font-semibold text-slate-900">Any Task Type, Any Repo:</strong>{" "}
+                    Build new microservices, implement features, fix production incidents, refactor legacy modules, or harden DevOps/Security configs across 14+ languages.
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                   <span>
-                    <strong className="font-semibold text-slate-900">Measure AI Engineering Fluency:</strong>{" "}
-                    Distinguish engineers who verify, scope, and critique AI patches from blind copy-pasters.
+                    <strong className="font-semibold text-slate-900">Measure Real AI Fluency:</strong>{" "}
+                    See who scopes prompts cleanly, validates edge cases, and reviews diffs vs. blindly pasting LLM output.
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                   <span>
                     <strong className="font-semibold text-slate-900">Committee-Ready Evidence:</strong>{" "}
-                    Playable Voice Viva WAV recordings, full git diffs, hidden test verdicts, and calibrated Hire/No-Hire scorecards.
+                    Playable Voice Viva .wav recordings, complete git diffs, terminal traces, hidden test verdicts, and calibrated Hire/No-Hire scorecards.
                   </span>
                 </li>
               </ul>
             </div>
 
             <div className="pt-4 border-t border-[#f2f4f7] flex items-center justify-between text-xs">
-              <span className="text-slate-500 font-medium">Strict EVAL_MODE · Zero-leak sandboxes</span>
+              <span className="text-slate-500 font-medium">Fail-closed EVAL_MODE · Isolated sandboxes</span>
               <button
                 type="button"
                 onClick={onSelectOrganizer}
@@ -470,11 +565,12 @@ export const PortalLanding: React.FC<Props> = ({ onSelectOrganizer, onSelectCand
 
               <div>
                 <h3 className="text-xl font-semibold tracking-tight text-slate-950">
-                  Restore academic integrity with automated Live Oral Vivas.
+                  Restore academic integrity with scaled Live Oral Vivas.
                 </h3>
                 <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed mt-2">
-                  Solve the biggest crisis in modern computer science education: verifying whether
-                  students genuinely understand the code they submit — at classroom scale.
+                  Solve the defining challenge in computer science education: verifying whether
+                  every student genuinely understands the code they submit — automatically at
+                  classroom scale.
                 </p>
               </div>
 
@@ -482,22 +578,22 @@ export const PortalLanding: React.FC<Props> = ({ onSelectOrganizer, onSelectCand
                 <li className="flex items-start gap-2.5">
                   <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
                   <span>
-                    <strong className="font-semibold text-slate-900">Automated Oral Code Defense:</strong>{" "}
-                    Gemini Live Technical Interviewer probes every student&apos;s own git diff aloud — catching uncomprehended submissions instantly.
+                    <strong className="font-semibold text-slate-900">Automated Live Code Defense:</strong>{" "}
+                    The Live Technical Voice Interviewer inspects each student&apos;s actual code diff and probes conceptual mastery aloud.
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
                   <span>
-                    <strong className="font-semibold text-slate-900">Zero-Setup CS Lab Environments:</strong>{" "}
-                    Pre-configured Python, C/C++, Java, Go, Node.js, and SQLite runtimes for DSA, OS, DBMS, and Software Capstone courses.
+                    <strong className="font-semibold text-slate-900">Zero-Setup CS Lab Runtimes:</strong>{" "}
+                    Pre-installed Python, C/C++, Java, Go, Node.js, and SQLite for CS Foundations, DSA, OS, DBMS/SQL, and Software Capstones.
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
                   <span>
-                    <strong className="font-semibold text-slate-900">Practice Labs + Graded Exams:</strong>{" "}
-                    Use PREP_MODE Socratic coaching for learning labs and locked-down EVAL_MODE for proctored midterms &amp; finals.
+                    <strong className="font-semibold text-slate-900">Practice Labs &amp; Proctored Finals:</strong>{" "}
+                    Run PREP_MODE Socratic coaching for guided practice and locked-down EVAL_MODE for graded exams with custom rubrics.
                   </span>
                 </li>
               </ul>
@@ -518,7 +614,75 @@ export const PortalLanding: React.FC<Props> = ({ onSelectOrganizer, onSelectCand
         </div>
       </section>
 
-      {/* 4. MULTI-AGENT ARCHITECTURE SHOWCASE (Sleek Dark Contrast Band) */}
+      {/* 4. COMPLETE TELEMETRY & TRANSPARENT SCORING CRITERIA */}
+      <section id="scoring-telemetry" className="scroll-mt-20 space-y-8">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div className="max-w-2xl space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-indigo-600">
+              Complete Evidence &amp; Evaluation Criteria
+            </div>
+            <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-950">
+              Every engineering step recorded. Every score backed by proof.
+            </h2>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Instead of guessing from a single test output, CodeFlight captures the candidate&apos;s
+              complete problem-solving trajectory and evaluates it through customizable weighted
+              rubrics powered by Google ADK and Gemini models.
+            </p>
+          </div>
+
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-indigo-50 border border-indigo-100 text-indigo-700 text-[11px] font-semibold shrink-0 self-start md:self-auto">
+            <Sliders className="w-3.5 h-3.5" />
+            <span>100% Configurable Rubric Weights in Agent Studio</span>
+          </span>
+        </div>
+
+        {/* Part A: What CodeFlight Records */}
+        <div className="space-y-3">
+          <div className="text-xs font-semibold uppercase tracking-[0.08em] text-slate-400">
+            1. What CodeFlight Records During Every Session
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {TELEMETRY_SIGNALS.map(({ title, description, icon: Icon }) => (
+              <div
+                key={title}
+                className="bg-white border border-[#e4e7ec] rounded-2xl p-5 shadow-[0_1px_2px_rgba(16,24,40,0.03)] space-y-2.5"
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="w-8 h-8 rounded-lg bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center shrink-0">
+                    <Icon className="w-4 h-4" />
+                  </span>
+                  <h3 className="text-[13px] font-semibold text-slate-900">{title}</h3>
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">{description}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Part B: How Multi-Agent Scoring Happens */}
+        <div className="space-y-3">
+          <div className="text-xs font-semibold uppercase tracking-[0.08em] text-slate-400">
+            2. How Multi-Agent Evaluation &amp; Weighted Scoring Works
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {SCORING_PILLARS.map((pillar) => (
+              <div
+                key={pillar.title}
+                className="bg-white border border-[#e4e7ec] rounded-2xl p-5 shadow-[0_1px_2px_rgba(16,24,40,0.03)] space-y-2"
+              >
+                <span className="inline-block px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/80 text-slate-700 font-mono text-[10px] font-semibold">
+                  {pillar.weight}
+                </span>
+                <h3 className="text-[13.5px] font-semibold text-slate-900">{pillar.title}</h3>
+                <p className="text-xs text-slate-600 leading-relaxed">{pillar.description}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* 5. MULTI-AGENT ARCHITECTURE SHOWCASE (Sleek Dark Contrast Band) */}
       <section
         id="architecture"
         className="scroll-mt-20 rounded-3xl bg-slate-950 text-white p-7 sm:p-10 border border-slate-800 shadow-[0_16px_48px_-12px_rgba(15,23,42,0.45)] space-y-8"
@@ -527,20 +691,21 @@ export const PortalLanding: React.FC<Props> = ({ onSelectOrganizer, onSelectCand
           <div className="space-y-2 max-w-2xl">
             <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.1em] text-indigo-400">
               <Bot className="w-3.5 h-3.5" />
-              <span>Two-Plane Multi-Agent Architecture</span>
+              <span>Google Antigravity &amp; Custom Multi-Agent System</span>
             </div>
             <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">
-              An entire engineering assessment team, orchestrated on Google Cloud Run.
+              A complete multi-agent engineering assessment engine on Google Cloud Run.
             </h2>
             <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-              Every agent operates inside Plane A (Control &amp; Evaluation), strictly isolated from
-              the candidate&apos;s Plane B POSIX workspace — zero leaked ground truth, zero exposed keys.
+              Combines Google Antigravity for universal workspace authoring, Gemini 4 Live for
+              real-time voice proctoring and oral interviews, and a customizable multi-agent
+              evaluation team built on Google ADK — all strictly isolated inside Plane A.
             </p>
           </div>
 
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/5 border border-white/10 text-[11px] font-medium text-emerald-300 shrink-0 self-start md:self-auto">
             <Lock className="w-3.5 h-3.5" />
-            <span>Fail-Closed EVAL_MODE · Firestore + GCS</span>
+            <span>Two-Plane Isolation · Firestore + Cloud Storage</span>
           </div>
         </div>
 
@@ -561,22 +726,32 @@ export const PortalLanding: React.FC<Props> = ({ onSelectOrganizer, onSelectCand
             </div>
           ))}
         </div>
+
+        <div className="pt-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 text-[11px] text-slate-400">
+          <span className="inline-flex items-center gap-1.5">
+            <GitBranch className="w-3.5 h-3.5 text-indigo-400" />
+            <span>Customize models, instructions, SKILL.md rubrics &amp; weights for every agent in Organizer Agent Studio</span>
+          </span>
+          <span className="text-slate-300 font-medium">
+            Gemini 4 Neon · Gemini 3.8 Flash · Gemini 4 Live
+          </span>
+        </div>
       </section>
 
-      {/* 5. HOW CODEFLIGHT WORKS (4-STEP END-TO-END FLOW) */}
+      {/* 6. HOW CODEFLIGHT WORKS (4-STEP END-TO-END FLOW) */}
       <section id="how-it-works" className="scroll-mt-20 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
           <div className="space-y-1.5">
             <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-indigo-600">
-              End-to-End Flow
+              End-to-End Workflow
             </div>
             <h2 className="text-2xl font-semibold tracking-tight text-slate-950">
-              From real repository to defensible verdict in four steps.
+              From scenario creation to defensible verdict in four steps.
             </h2>
           </div>
           <span className="text-xs text-slate-500 inline-flex items-center gap-1.5">
             <Terminal className="w-3.5 h-3.5 text-indigo-600" />
-            <span>Zero local setup for organizers or candidates</span>
+            <span>Zero local setup for organizers, candidates, or students</span>
           </span>
         </div>
 
@@ -601,19 +776,19 @@ export const PortalLanding: React.FC<Props> = ({ onSelectOrganizer, onSelectCand
         </div>
       </section>
 
-      {/* 6. BOTTOM CTA BANNER */}
+      {/* 7. BOTTOM CTA BANNER */}
       <section className="rounded-2xl bg-white border border-[#e4e7ec] p-7 sm:p-9 shadow-[0_2px_8px_rgba(16,24,40,0.04)] flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
         <div className="space-y-1.5 max-w-xl">
           <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600">
             <ClipboardCheck className="w-4 h-4" />
-            <span>Ready to evaluate real engineering skill?</span>
+            <span>Ready to evaluate real engineering mastery?</span>
           </div>
           <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-950">
-            Launch an assessment in under 60 seconds.
+            Launch a live assessment in under 60 seconds.
           </h2>
           <p className="text-xs sm:text-sm text-slate-600">
-            Open the Organizer Console to stage a live repository and preview the candidate
-            experience side-by-side in a new tab.
+            Open the Organizer Console to stage a new project or repository, then preview the
+            candidate workspace side-by-side in a dedicated tab.
           </p>
         </div>
 
@@ -644,7 +819,7 @@ export const PortalLanding: React.FC<Props> = ({ onSelectOrganizer, onSelectCand
           <span className="font-semibold text-slate-700">CodeFlight</span>
           <span>· AI-Era Engineering Evaluation Platform</span>
         </div>
-        <span>Two-Plane Isolation · Gemini 4 Live Voice · Google ADK 3-Judge Jury</span>
+        <span>Google Antigravity · Gemini 4 Live · Multi-Agent Google ADK · Two-Plane Cloud Run</span>
       </div>
     </footer>
   </div>

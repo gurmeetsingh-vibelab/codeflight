@@ -30,6 +30,7 @@ export interface VoiceBriefingHostProps {
   onClose: () => void;
   onOpenWorkspaceTab?: (tab: WorkspaceTabHint) => void;
   onBriefingFinished?: () => void;
+  onReady?: () => void;
 }
 
 type LiveVoiceState =
@@ -109,7 +110,8 @@ export const VoiceBriefingHost: React.FC<VoiceBriefingHostProps> = ({
   open,
   onClose,
   onOpenWorkspaceTab,
-  onBriefingFinished
+  onBriefingFinished,
+  onReady
 }) => {
   const [engineMode, setEngineMode] = useState<EngineMode>("live");
   const [voiceState, setVoiceState] = useState<LiveVoiceState>("CONNECTING");
@@ -141,7 +143,27 @@ export const VoiceBriefingHost: React.FC<VoiceBriefingHostProps> = ({
   openRef.current = open;
   const initializedSessionRef = useRef<string | null>(null);
   const completedOnboardingRef = useRef<boolean>(false);
+  const hasGreetedOnceRef = useRef<boolean>(false);
+  const readySignaledRef = useRef<boolean>(false);
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
   const wasOpenRef = useRef<boolean>(false);
+
+  const signalHostReady = useCallback(() => {
+    if (!readySignaledRef.current) {
+      readySignaledRef.current = true;
+      onReadyRef.current?.();
+    }
+  }, []);
+
+  const markSessionGreeted = useCallback(() => {
+    hasGreetedOnceRef.current = true;
+    try {
+      window.sessionStorage.setItem(`codeflight_host_greeted_${session.session_id}`, "1");
+    } catch {
+      // Ignore storage failures
+    }
+  }, [session.session_id]);
   const speakerMutedRef = useRef<boolean>(false);
   const micMutedRef = useRef<boolean>(false);
   const engineModeRef = useRef<EngineMode>("live");
@@ -590,14 +612,16 @@ export const VoiceBriefingHost: React.FC<VoiceBriefingHostProps> = ({
         fbQaTurnsRef.current = 0;
         fbBudgetExpiredRef.current = false;
         const name = extractFirstName(session.candidate_name);
-        fbSpeak(`Hi ${name}, I'm listening — what can I clarify?`, false);
+        fbSpeak(`I'm back, ${name} — go ahead with your question.`, false);
       } else {
         const greeting = buildInstantGreetingText(session, assessmentTitle);
         fbHistoryRef.current = [{ role: "host", text: greeting }];
+        markSessionGreeted();
         fbSpeak(greeting, false);
       }
+      signalHostReady();
     },
-    [assessmentTitle, fbSpeak, session, teardownGeminiLive]
+    [assessmentTitle, fbSpeak, markSessionGreeted, session, signalHostReady, teardownGeminiLive]
   );
 
   // --- Primary Engine: Real-Time Bidirectional Gemini Live (`gemini-4-live`) ---
@@ -657,11 +681,12 @@ export const VoiceBriefingHost: React.FC<VoiceBriefingHostProps> = ({
         player.close();
         playerRef.current = null;
         setVoiceState("TAP_TO_START");
+        signalHostReady();
         return;
       }
 
       // 2. Open full-duplex WebSocket to Plane A Gemini Live Bridge
-      const wsMode = isCheckin ? "checkin" : "onboarding";
+      const wsMode = isCheckin ? "resume" : "onboarding";
       const ws = new WebSocket(buildVoiceLiveWsUrl(session.session_id, wsMode));
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
@@ -703,6 +728,7 @@ export const VoiceBriefingHost: React.FC<VoiceBriefingHostProps> = ({
 
         // Raw 24kHz PCM native human voice from Gemini Live
         if (event.data instanceof ArrayBuffer) {
+          signalHostReady();
           player.enqueuePcm16(event.data, liveSampleRateRef.current);
           return;
         }
@@ -717,6 +743,7 @@ export const VoiceBriefingHost: React.FC<VoiceBriefingHostProps> = ({
           const kind = String(msg.type || "");
           if (kind === "ready") {
             liveReadyRef.current = true;
+            markSessionGreeted();
             if (typeof msg.sample_rate === "number" && msg.sample_rate > 0) {
               liveSampleRateRef.current = msg.sample_rate;
             }
@@ -783,10 +810,12 @@ export const VoiceBriefingHost: React.FC<VoiceBriefingHostProps> = ({
     },
     [
       activateFallbackMode,
+      markSessionGreeted,
       onBriefingFinished,
       onClose,
       onOpenWorkspaceTab,
       session.session_id,
+      signalHostReady,
       teardownAll,
       teardownGeminiLive
     ]
@@ -796,11 +825,20 @@ export const VoiceBriefingHost: React.FC<VoiceBriefingHostProps> = ({
   useEffect(() => {
     if (initializedSessionRef.current === session.session_id) return;
     initializedSessionRef.current = session.session_id;
-    completedOnboardingRef.current = false;
+    let alreadyGreeted = false;
+    try {
+      alreadyGreeted =
+        window.sessionStorage.getItem(`codeflight_host_greeted_${session.session_id}`) === "1";
+    } catch {
+      alreadyGreeted = false;
+    }
+    completedOnboardingRef.current = alreadyGreeted;
+    hasGreetedOnceRef.current = alreadyGreeted;
+    readySignaledRef.current = false;
     hasUserMovedRef.current = false;
     micUnavailableRef.current = false;
     fbHistoryRef.current = [];
-    fbPhaseRef.current = "GREETING";
+    fbPhaseRef.current = alreadyGreeted ? "QA" : "GREETING";
     fbElapsedRef.current = 0;
     fbQaTurnsRef.current = 0;
     fbBudgetExpiredRef.current = false;
@@ -812,7 +850,7 @@ export const VoiceBriefingHost: React.FC<VoiceBriefingHostProps> = ({
     speakerMutedRef.current = false;
   }, [session.session_id]);
 
-  // Open / close lifecycle
+  // Open / close lifecycle — 0ms startup delay & ALWAYS resumes where left off once greeted!
   useEffect(() => {
     if (!open) {
       wasOpenRef.current = false;
@@ -823,19 +861,14 @@ export const VoiceBriefingHost: React.FC<VoiceBriefingHostProps> = ({
     if (wasOpenRef.current) return;
     wasOpenRef.current = true;
 
-    const isCheckin = completedOnboardingRef.current;
-    if (isCheckin) {
+    const shouldResume = completedOnboardingRef.current || hasGreetedOnceRef.current;
+    if (shouldResume) {
       setElapsedSeconds(0);
       setTimeWarning(false);
       fbElapsedRef.current = 0;
     }
 
-    const timer = window.setTimeout(() => {
-      if (mountedRef.current && openRef.current) {
-        void startGeminiLiveSession(isCheckin);
-      }
-    }, 100);
-    return () => window.clearTimeout(timer);
+    void startGeminiLiveSession(shouldResume);
   }, [open, startGeminiLiveSession, teardownAll]);
 
   // Briefing countdown timer
@@ -883,7 +916,7 @@ export const VoiceBriefingHost: React.FC<VoiceBriefingHostProps> = ({
 
     if (voiceState === "TAP_TO_START") {
       if (engineModeRef.current === "live") {
-        void startGeminiLiveSession(completedOnboardingRef.current);
+        void startGeminiLiveSession(completedOnboardingRef.current || hasGreetedOnceRef.current);
       } else if (fbPendingSpeechRef.current) {
         fbSpeak(fbPendingSpeechRef.current, fbCloseAfterRef.current);
       } else {
@@ -893,9 +926,9 @@ export const VoiceBriefingHost: React.FC<VoiceBriefingHostProps> = ({
     }
 
     if (engineModeRef.current === "live") {
-      // If Live session disconnected/idle -> reconnect cleanly
+      // If Live session disconnected/idle -> reconnect seamlessly where we left off
       if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-        void startGeminiLiveSession(completedOnboardingRef.current);
+        void startGeminiLiveSession(completedOnboardingRef.current || hasGreetedOnceRef.current);
         return;
       }
       // Manual barge-in tap while Host is speaking -> flush playback immediately!
