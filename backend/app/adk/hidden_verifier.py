@@ -154,10 +154,30 @@ def run_hidden_verification_suite(
     workspace_repo = settings.workspace_repo_dir(session_id)
     hidden_suite_src = settings.ground_truth_dir(session_id) / "hidden_verification_suite"
 
-    if not workspace_repo.is_dir():
-        raise FileNotFoundError(f"Candidate workspace not found: {workspace_repo}")
-    if not hidden_suite_src.is_dir():
-        raise FileNotFoundError(f"Hidden verification suite not found: {hidden_suite_src}")
+    if not workspace_repo.is_dir() or not hidden_suite_src.is_dir():
+        missing_label = (
+            "Candidate workspace directory" if not workspace_repo.is_dir() else "Hidden verification suite"
+        )
+        logger.warning(
+            "%s missing during submission verification for session=%s (likely container redeploy)",
+            missing_label,
+            session_id,
+            extra={"session_id": session_id},
+        )
+        return [
+            HiddenTestResult(
+                test_id=cmd_spec.test_id,
+                passed=False,
+                exit_code=1,
+                output_excerpt=(
+                    f"{missing_label} was unavailable on the active instance during submission "
+                    "(for example after a mid-session container restart)."
+                ),
+                duration_ms=0,
+                must_pass=cmd_spec.must_pass,
+            )
+            for cmd_spec in ground_truth.hidden_verification_commands
+        ]
 
     results: list[HiddenTestResult] = []
     with tempfile.TemporaryDirectory(prefix=f"bf-verify-{session_id[:8]}-") as tmp:

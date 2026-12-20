@@ -6,7 +6,10 @@ import difflib
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.ingestion.git_ops import get_unified_diff
+from app.ingestion.git_ops import GitOperationError, get_unified_diff
+from app.logging_utils import get_logger
+
+logger = get_logger("telemetry.diff_tracker", plane="PLANE_A")
 
 
 @dataclass(frozen=True)
@@ -35,8 +38,14 @@ def compute_text_diff(path: str, before: str, after: str) -> tuple[str, int, int
 
 
 def capture_repo_diff(repo_dir: Path, base_ref: str = "HEAD") -> DiffSnapshot:
-    """Capture current workspace unified diff and change statistics."""
-    raw_diff = get_unified_diff(repo_dir, base_ref=base_ref)
+    """Capture current workspace unified diff and change statistics safely."""
+    if not repo_dir.is_dir() or not (repo_dir / ".git").exists():
+        return DiffSnapshot(unified_diff="", files_changed=[], lines_added=0, lines_removed=0)
+    try:
+        raw_diff = get_unified_diff(repo_dir, base_ref=base_ref)
+    except (GitOperationError, OSError) as exc:
+        logger.warning("Failed to capture git diff for %s: %s", repo_dir, exc)
+        return DiffSnapshot(unified_diff="", files_changed=[], lines_added=0, lines_removed=0)
     files_changed: list[str] = []
     added = 0
     removed = 0

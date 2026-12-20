@@ -1,22 +1,19 @@
 import React from "react";
-import { ArrowLeft, CheckCircle2, KeyRound, ShieldCheck } from "lucide-react";
+import { CheckCircle2, ShieldCheck } from "lucide-react";
 
 interface Props {
   organizationName: string;
   assessmentTitle: string;
   submittedAt?: string;
   isOrganizerPreview?: boolean;
-  onJoinAnother: () => void;
+  onJoinAnother?: () => void;
   onReturnToOrganizer?: () => void;
 }
 
 export const SubmissionCompleteView: React.FC<Props> = ({
   organizationName,
   assessmentTitle,
-  submittedAt,
-  isOrganizerPreview = false,
-  onJoinAnother,
-  onReturnToOrganizer
+  submittedAt
 }) => {
   const formattedTime = submittedAt
     ? new Date(submittedAt).toLocaleString(undefined, {
@@ -66,28 +63,6 @@ export const SubmissionCompleteView: React.FC<Props> = ({
               may safely close this browser tab.
             </span>
           </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-          <button
-            type="button"
-            onClick={onJoinAnother}
-            className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition"
-          >
-            <KeyRound className="w-3.5 h-3.5 text-slate-500" />
-            Enter Another Invite Code
-          </button>
-
-          {isOrganizerPreview && onReturnToOrganizer && (
-            <button
-              type="button"
-              onClick={onReturnToOrganizer}
-              className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition shadow-sm"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Return to Organizer Preview
-            </button>
-          )}
         </div>
       </div>
     </div>

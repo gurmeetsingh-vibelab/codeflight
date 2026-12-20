@@ -15,9 +15,14 @@ class GitOperationError(RuntimeError):
 
 
 def _run_git(args: list[str], cwd: Path, timeout: int = 30) -> str:
-    """Execute git with an explicit argument list (never shell=True)."""
+    """Execute git with an explicit argument list (never shell=True).
+
+    Passes `-c safe.directory=*` so Plane A (`root`) can safely inspect diffs inside
+    Plane B candidate repositories owned by unprivileged OS user `sandbox` (UID 1001)
+    on Cloud Run Linux without triggering Git 2.35+ dubious-ownership errors (exit 128).
+    """
     result = subprocess.run(
-        ["git", *args],
+        ["git", "-c", "safe.directory=*", *args],
         cwd=str(cwd),
         capture_output=True,
         text=True,
@@ -134,7 +139,7 @@ def get_commit_sha(repo_dir: Path, rev: str = "HEAD") -> str | None:
     if not (repo_dir / ".git").is_dir():
         return None
     result = subprocess.run(
-        ["git", "rev-parse", "--verify", rev],
+        ["git", "-c", "safe.directory=*", "rev-parse", "--verify", rev],
         cwd=str(repo_dir),
         capture_output=True,
         text=True,

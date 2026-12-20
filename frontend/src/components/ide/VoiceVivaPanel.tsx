@@ -210,8 +210,10 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
   // Follow-up mode (optional override for answering a follow-up right in place)
   const [followUpPrompt, setFollowUpPrompt] = useState<string | null>(null);
 
-  // Speech synthesis (Read Aloud) state
+  // Speech synthesis (Interviewer Voice Read Aloud) state
   const [speakingKey, setSpeakingKey] = useState<string | null>(null);
+  const [autoSpeakEnabled, setAutoSpeakEnabled] = useState<boolean>(true);
+  const lastAutoSpokenRef = useRef<string>("");
 
   // Recording & transcript composer state
   const [isRecording, setIsRecording] = useState(false);
@@ -457,33 +459,80 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
     }
   };
 
+  const speakPromptText = useCallback(
+    (key: string, text: string) => {
+      if (!speechSynthesisSupported || !text.trim()) return;
+      stopSpeechSynthesis();
+      try {
+        const utterance = new SpeechSynthesisUtterance(text.trim());
+        utterance.lang = "en-US";
+        utterance.rate = 0.98;
+        utterance.pitch = 1.0;
+        const voices = window.speechSynthesis.getVoices?.() ?? [];
+        const preferredVoice =
+          voices.find((v) => /google us english|aria|natural|samantha/i.test(v.name)) ??
+          voices.find((v) => v.lang.toLowerCase().startsWith("en-us")) ??
+          voices.find((v) => v.lang.toLowerCase().startsWith("en"));
+        if (preferredVoice) {
+          utterance.voice = preferredVoice;
+        }
+        utterance.onend = () => {
+          if (mountedRef.current) {
+            setSpeakingKey((curr) => (curr === key ? null : curr));
+          }
+        };
+        utterance.onerror = () => {
+          if (mountedRef.current) {
+            setSpeakingKey((curr) => (curr === key ? null : curr));
+          }
+        };
+        setSpeakingKey(key);
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        setSpeakingKey(null);
+      }
+    },
+    [speechSynthesisSupported, stopSpeechSynthesis]
+  );
+
   const handleToggleReadAloud = (key: string, text: string) => {
     if (!speechSynthesisSupported) return;
     if (speakingKey === key) {
       stopSpeechSynthesis();
       return;
     }
-
-    stopSpeechSynthesis();
-    try {
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = 1.0;
-      utterance.onend = () => {
-        if (mountedRef.current) {
-          setSpeakingKey((curr) => (curr === key ? null : curr));
-        }
-      };
-      utterance.onerror = () => {
-        if (mountedRef.current) {
-          setSpeakingKey((curr) => (curr === key ? null : curr));
-        }
-      };
-      setSpeakingKey(key);
-      window.speechSynthesis.speak(utterance);
-    } catch {
-      setSpeakingKey(null);
-    }
+    speakPromptText(key, text);
   };
+
+  // Automatically read each active written question (or follow-up) aloud when Interviewer Voice is ON
+  useEffect(() => {
+    if (!autoSpeakEnabled || !speechSynthesisSupported || loading || !enabled || isRecording || submitting) {
+      return;
+    }
+    if (!activeQuestion) return;
+    const textToSpeak = (followUpPrompt ?? activeQuestion.question ?? "").trim();
+    if (!textToSpeak) return;
+    const speakSignature = `${sessionId}:${activeQuestion.index}:${followUpPrompt ? "fu" : "main"}:${textToSpeak}`;
+    if (lastAutoSpokenRef.current === speakSignature) return;
+    lastAutoSpokenRef.current = speakSignature;
+    const timer = window.setTimeout(() => {
+      if (mountedRef.current) {
+        speakPromptText("active-prompt", textToSpeak);
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeQuestion,
+    autoSpeakEnabled,
+    enabled,
+    followUpPrompt,
+    isRecording,
+    loading,
+    sessionId,
+    speakPromptText,
+    speechSynthesisSupported,
+    submitting
+  ]);
 
   const handleStartRecording = async () => {
     if (isRecording || submitting) return;
@@ -748,6 +797,21 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
       setFollowUpPrompt(null);
       setTranscriptText("");
       clearDraftRecording();
+      if (
+        !resolvedLimitReached &&
+        createdItem.ai_follow_up_question.trim() &&
+        autoSpeakEnabled &&
+        speechSynthesisSupported
+      ) {
+        window.setTimeout(() => {
+          if (mountedRef.current) {
+            speakPromptText(
+              `followup-${createdItem.response_id}`,
+              `Follow-up question: ${createdItem.ai_follow_up_question}`
+            );
+          }
+        }, 250);
+      }
       window.setTimeout(() => {
         latestResponseRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }, 40);
@@ -834,7 +898,7 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
         </div>
 
         {!loading && enabled && (
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <span
               title={`Voice Viva depth: ${formatDepthLabel(voiceVivaDepth)} (${formatFollowUpLimitLabel(
                 maxFollowups
@@ -846,6 +910,39 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
                 {formatDepthLabel(voiceVivaDepth)} · {formatFollowUpLimitLabel(maxFollowups)}
               </span>
             </span>
+
+            {speechSynthesisSupported && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !autoSpeakEnabled;
+                  setAutoSpeakEnabled(next);
+                  if (!next) {
+                    stopSpeechSynthesis();
+                  } else if (activeQuestion) {
+                    speakPromptText("active-prompt", followUpPrompt ?? activeQuestion.question);
+                  }
+                }}
+                title="Toggle automatic spoken interviewer voice for written questions & follow-ups"
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-medium transition ${
+                  autoSpeakEnabled
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100"
+                    : "bg-slate-100 border-slate-200 text-slate-500 hover:bg-slate-200"
+                }`}
+              >
+                {autoSpeakEnabled ? (
+                  <>
+                    <Volume2 className="w-2.5 h-2.5 shrink-0" />
+                    <span>Interviewer Voice: On</span>
+                  </>
+                ) : (
+                  <>
+                    <VolumeX className="w-2.5 h-2.5 shrink-0" />
+                    <span>Interviewer Voice: Muted</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
         )}
 
