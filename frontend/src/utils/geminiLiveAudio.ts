@@ -386,3 +386,10 @@ export function buildVoiceLiveWsUrl(
     sessionId
   )}?mode=${mode}`;
 }
+
+export function buildVoiceVivaLiveWsUrl(sessionId: string): string {
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/ws/voice-viva-live/${encodeURIComponent(
+    sessionId
+  )}`;
+}

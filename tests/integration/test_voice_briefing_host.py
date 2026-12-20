@@ -284,3 +284,64 @@ def test_voice_live_websocket_validation_fallback_and_zero_ground_truth_prompt(
         assert "MID-EXAM CHECK-IN" in checkin_inst
         assert "mid-exam" in checkin_trigger.lower()
 
+
+def test_voice_viva_live_websocket_validation_fallback_and_wav_encoding(
+    tmp_path: Path,
+) -> None:
+    from app.api.voice_live import (
+        _pcm16_to_wav_bytes,
+        build_live_viva_system_instruction,
+    )
+    from app.multimodal import build_voice_viva_questions
+    from app.schemas.session import SessionConfig
+
+    settings = _make_settings(tmp_path)
+
+    # Verify PCM16 -> standard RIFF WAV container encoding
+    raw_pcm = b"\x00\x00" * 1600  # 0.1s of 16kHz 16-bit mono silence
+    wav_bytes = _pcm16_to_wav_bytes(raw_pcm, sample_rate=16000)
+    assert wav_bytes[:4] == b"RIFF"
+    assert wav_bytes[8:12] == b"WAVE"
+    assert len(wav_bytes) == 44 + len(raw_pcm)
+
+    with TestClient(create_app(settings)) as client:
+        session_id, joined = _create_eval_session_via_invite(client)
+
+        # 1. Invalid traversal session_id rejected
+        with client.websocket_connect("/ws/voice-viva-live/bad..id") as ws:
+            msg = ws.receive_json()
+            assert msg["type"] == "error"
+
+        # 2. Missing session rejected
+        with client.websocket_connect(
+            "/ws/voice-viva-live/00000000-0000-0000-0000-000000000000"
+        ) as ws:
+            msg = ws.receive_json()
+            assert msg["type"] == "error"
+
+        # 3. Valid session with empty GEMINI_API_KEY sends clean fallback signal
+        with client.websocket_connect(f"/ws/voice-viva-live/{session_id}") as ws:
+            msg = ws.receive_json()
+            assert msg["type"] == "fallback"
+            assert msg["reason"] == "live_api_unconfigured"
+
+        # 4. Live Viva system instruction contains all questions & strict tool workflow
+        session_obj = SessionConfig.model_validate(joined["session"])
+        questions = build_voice_viva_questions(
+            session_obj, custom_questions=session_obj.voice_viva_questions
+        )
+        viva_inst, viva_trigger = build_live_viva_system_instruction(
+            session=session_obj,
+            questions=questions,
+            answered_indices=set(),
+            diff_brief="Candidate Modified Files: app/cache.py",
+        )
+        assert "Aarav" in viva_inst
+        assert "set_active_question" in viva_inst
+        assert "finish_viva" in viva_inst
+        assert "Walk through the root cause of the concurrency defect." in viva_inst
+        assert "app/cache.py" in viva_inst
+        assert "NEVER reveal ground-truth answers" in viva_inst
+        assert "Aarav" in viva_trigger
+
+

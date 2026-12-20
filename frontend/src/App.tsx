@@ -169,13 +169,18 @@ export const App: React.FC = () => {
     return (
       <OrganizerShell
         onExitToLanding={() => navigateTo({ kind: "landing" })}
-        onPreviewCandidate={(inviteCode) =>
-          navigateTo({
-            kind: "candidate_join",
-            inviteCode: inviteCode.trim().toUpperCase(),
-            isOrganizerPreview: true
-          })
-        }
+        onPreviewCandidate={(inviteCode) => {
+          const code = inviteCode.trim().toUpperCase();
+          const previewUrl = `${window.location.origin}/join?invite=${encodeURIComponent(code)}`;
+          const opened = window.open(previewUrl, "_blank", "noopener,noreferrer");
+          if (!opened) {
+            navigateTo({
+              kind: "candidate_join",
+              inviteCode: code,
+              isOrganizerPreview: true
+            });
+          }
+        }}
       />
     );
   }
