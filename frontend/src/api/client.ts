@@ -1,4 +1,8 @@
 import {
+  BriefingPhase,
+  BriefingTurnMessage,
+  BriefingTurnResponse,
+  BriefingTurnResponseSchema,
   CandidateVoiceQuestion,
   CandidateVoiceQuestionsPayload,
   CandidateVoiceQuestionsPayloadSchema,
@@ -21,10 +25,14 @@ import {
   ScreenObserveResponseSchema,
   SessionConfig,
   SessionConfigSchema,
-  VoiceVivaDepth
+  VoiceVivaDepth,
+  WorkspaceTabHint
 } from "../types/schemas";
 
 export type {
+  BriefingPhase,
+  BriefingTurnMessage,
+  BriefingTurnResponse,
   CandidateVoiceQuestion,
   CandidateVoiceQuestionsPayload,
   CandidateVoiceResponseItem,
@@ -32,7 +40,8 @@ export type {
   FileRenameResponse,
   SandboxGeminiInfo,
   ScreenObserveResponse,
-  VoiceVivaDepth
+  VoiceVivaDepth,
+  WorkspaceTabHint
 };
 
 const API_BASE = "";
@@ -358,4 +367,24 @@ export async function submitVoiceVivaResponse(
     formData
   );
   return CandidateVoiceSubmitResponseSchema.parse(raw);
+}
+
+export async function sendVoiceBriefingTurn(
+  sessionId: string,
+  payload: {
+    phase: BriefingPhase;
+    candidate_message: string;
+    elapsed_seconds: number;
+    qa_turns_used: number;
+    history: BriefingTurnMessage[];
+  }
+): Promise<BriefingTurnResponse> {
+  const raw = await requestJson<unknown>(
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/voice/briefing/turn`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }
+  );
+  return BriefingTurnResponseSchema.parse(raw);
 }

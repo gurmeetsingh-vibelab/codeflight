@@ -23,52 +23,30 @@ import {
   getVoiceVivaQuestions,
   submitVoiceVivaResponse
 } from "../../api/client";
+import {
+  BrowserSpeechRecognition,
+  BrowserSpeechRecognitionEvent,
+  classifyReadinessIntent,
+  getSpeechRecognitionCtor,
+  isSpeechSynthesisSupported,
+  speakTextChunked,
+  stopAllVoiceSpeech,
+  warmupVoiceSynthesis
+} from "../../utils/voiceSpeech";
 
 export interface VoiceVivaPanelProps {
   sessionId: string;
   activeFile: string | null;
+  isActiveTab?: boolean;
+  candidateName?: string | null;
   onAnsweredCountChange?: (answered: number, total: number) => void;
   onCollapse?: () => void;
 }
 
-interface BrowserSpeechRecognitionAlternative {
-  transcript: string;
-}
-
-interface BrowserSpeechRecognitionResult {
-  isFinal: boolean;
-  length: number;
-  [index: number]: BrowserSpeechRecognitionAlternative;
-}
-
-interface BrowserSpeechRecognitionEvent {
-  resultIndex: number;
-  results: {
-    length: number;
-    [index: number]: BrowserSpeechRecognitionResult;
-  };
-}
-
-interface BrowserSpeechRecognition {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
-  onerror: ((event: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-  start(): void;
-  stop(): void;
-}
-
-type BrowserSpeechRecognitionCtor = new () => BrowserSpeechRecognition;
-
-function getSpeechRecognitionCtor(): BrowserSpeechRecognitionCtor | null {
-  if (typeof window === "undefined") return null;
-  const win = window as unknown as {
-    SpeechRecognition?: BrowserSpeechRecognitionCtor;
-    webkitSpeechRecognition?: BrowserSpeechRecognitionCtor;
-  };
-  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+function firstNameOf(raw?: string | null): string {
+  const clean = (raw ?? "").trim();
+  if (!clean) return "there";
+  return clean.split(/\s+/)[0].slice(0, 30) || "there";
 }
 
 function pickSupportedAudioMimeType(): string | undefined {
@@ -195,6 +173,8 @@ function computeQuestionFollowUpStatus(
 export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
   sessionId,
   activeFile,
+  isActiveTab = true,
+  candidateName,
   onAnsweredCountChange,
   onCollapse
 }) => {
@@ -207,6 +187,13 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
   const [responses, setResponses] = useState<CandidateVoiceResponseItem[]>([]);
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
 
+  // Conversational Interviewer Lobby stage (prevents abrupt auto-playing Q1 before confirmation)
+  const [vivaStage, setVivaStage] = useState<"LOBBY" | "ACTIVE">("LOBBY");
+  const [lobbyMessage, setLobbyMessage] = useState<string>("");
+  const [isConfirmListening, setIsConfirmListening] = useState(false);
+  const [confirmTranscript, setConfirmTranscript] = useState("");
+  const [audioBlockedNotice, setAudioBlockedNotice] = useState(false);
+
   // Follow-up mode (optional override for answering a follow-up right in place)
   const [followUpPrompt, setFollowUpPrompt] = useState<string | null>(null);
 
@@ -214,6 +201,7 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
   const [speakingKey, setSpeakingKey] = useState<string | null>(null);
   const [autoSpeakEnabled, setAutoSpeakEnabled] = useState<boolean>(true);
   const lastAutoSpokenRef = useRef<string>("");
+  const hasSpokenLobbyRef = useRef<string>("");
 
   // Recording & transcript composer state
   const [isRecording, setIsRecording] = useState(false);
@@ -237,6 +225,7 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
   const timerRef = useRef<number | null>(null);
   const recordStartMsRef = useRef<number>(0);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const confirmRecRef = useRef<BrowserSpeechRecognition | null>(null);
   const baseTranscriptRef = useRef<string>("");
   const audioPreviewUrlRef = useRef<string | null>(null);
   const recorderCardRef = useRef<HTMLDivElement | null>(null);
@@ -244,18 +233,30 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
   const onAnsweredCountChangeRef = useRef(onAnsweredCountChange);
   onAnsweredCountChangeRef.current = onAnsweredCountChange;
 
-  const speechSynthesisSupported =
-    typeof window !== "undefined" && "speechSynthesis" in window;
+  const speechSynthesisSupported = useMemo(() => isSpeechSynthesisSupported(), []);
   const speechRecognitionSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
 
-  const stopSpeechSynthesis = useCallback(() => {
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+  const stopConfirmListening = useCallback(() => {
+    const rec = confirmRecRef.current;
+    confirmRecRef.current = null;
+    if (rec) {
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
       try {
-        window.speechSynthesis.cancel();
+        rec.stop();
       } catch {
-        // Ignore TTS cancel failures
+        // Ignore stop errors
       }
     }
+    if (mountedRef.current) {
+      setIsConfirmListening(false);
+      setConfirmTranscript("");
+    }
+  }, []);
+
+  const stopSpeechSynthesis = useCallback(() => {
+    stopAllVoiceSpeech();
     if (mountedRef.current) {
       setSpeakingKey(null);
     }
@@ -344,6 +345,18 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
       setQuestions(payload.questions);
       setResponses(payload.responses);
 
+      const alreadyStarted =
+        payload.responses.length > 0 || payload.questions.some((q) => q.answered);
+      setVivaStage(alreadyStarted ? "ACTIVE" : "LOBBY");
+      const name = firstNameOf(candidateName);
+      const qCount = payload.questions.length;
+      setLobbyMessage(
+        `Hi ${name}! I'm your technical interviewer for the Voice Viva. ` +
+          `We have ${qCount} short ${qCount === 1 ? "question" : "questions"} about your solution — ` +
+          `each one will appear in writing and be spoken aloud, and you'll answer with your voice. ` +
+          `Are you ready to start the Viva now?`
+      );
+
       if (payload.questions.length > 0) {
         const firstUnanswered = payload.questions.find(
           (q) => !q.answered && !payload.responses.some((r) => r.question_index === q.index)
@@ -358,17 +371,29 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
         setLoading(false);
       }
     }
-  }, [sessionId]);
+  }, [candidateName, sessionId]);
 
   useEffect(() => {
+    warmupVoiceSynthesis();
     teardownMedia();
+    stopConfirmListening();
     stopSpeechSynthesis();
     clearDraftRecording();
+    lastAutoSpokenRef.current = "";
+    hasSpokenLobbyRef.current = "";
     setFollowUpPrompt(null);
     setTranscriptText("");
     setMicNote(null);
     void loadQuestions();
-  }, [clearDraftRecording, loadQuestions, stopSpeechSynthesis, teardownMedia]);
+  }, [clearDraftRecording, loadQuestions, stopConfirmListening, stopSpeechSynthesis, teardownMedia]);
+
+  // Hard silence guard when the candidate switches away from the Voice Viva tab
+  useEffect(() => {
+    if (!isActiveTab) {
+      stopConfirmListening();
+      stopSpeechSynthesis();
+    }
+  }, [isActiveTab, stopConfirmListening, stopSpeechSynthesis]);
 
   // Compute progress & notify parent header badge
   const answeredIndices = useMemo(() => {
@@ -399,10 +424,11 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
     return () => {
       mountedRef.current = false;
       teardownMedia();
+      stopConfirmListening();
       stopSpeechSynthesis();
       releaseAudioPreview();
     };
-  }, [releaseAudioPreview, stopSpeechSynthesis, teardownMedia]);
+  }, [releaseAudioPreview, stopConfirmListening, stopSpeechSynthesis, teardownMedia]);
 
   const responsesByQuestion = useMemo(() => {
     const map = new Map<number, CandidateVoiceResponseItem[]>();
@@ -444,55 +470,53 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
     return before ?? null;
   }, [activeQuestion, answeredIndices, questions]);
 
-  const handleSelectQuestion = (questionIndex: number, scrollToRecorder = false) => {
-    if (isRecording || submitting) return;
-    stopSpeechSynthesis();
-    setSelectedIndex(questionIndex);
-    setFollowUpPrompt(null);
-    clearDraftRecording();
-    setTranscriptText("");
-    setMicNote(null);
-    if (scrollToRecorder) {
-      window.setTimeout(() => {
-        recorderCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-      }, 40);
-    }
-  };
+  const handleSelectQuestion = useCallback(
+    (questionIndex: number, scrollToRecorder = false) => {
+      if (isRecording || submitting) return;
+      stopConfirmListening();
+      stopSpeechSynthesis();
+      setSelectedIndex(questionIndex);
+      setFollowUpPrompt(null);
+      clearDraftRecording();
+      setTranscriptText("");
+      setMicNote(null);
+      if (scrollToRecorder) {
+        window.setTimeout(() => {
+          recorderCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }, 40);
+      }
+    },
+    [clearDraftRecording, isRecording, stopConfirmListening, stopSpeechSynthesis, submitting]
+  );
 
   const speakPromptText = useCallback(
     (key: string, text: string) => {
       if (!speechSynthesisSupported || !text.trim()) return;
-      stopSpeechSynthesis();
-      try {
-        const utterance = new SpeechSynthesisUtterance(text.trim());
-        utterance.lang = "en-US";
-        utterance.rate = 0.98;
-        utterance.pitch = 1.0;
-        const voices = window.speechSynthesis.getVoices?.() ?? [];
-        const preferredVoice =
-          voices.find((v) => /google us english|aria|natural|samantha/i.test(v.name)) ??
-          voices.find((v) => v.lang.toLowerCase().startsWith("en-us")) ??
-          voices.find((v) => v.lang.toLowerCase().startsWith("en"));
-        if (preferredVoice) {
-          utterance.voice = preferredVoice;
+      setAudioBlockedNotice(false);
+      setSpeakingKey(key);
+      speakTextChunked(text, {
+        rate: 1.01,
+        onStart: () => {
+          if (mountedRef.current) {
+            setSpeakingKey(key);
+            setAudioBlockedNotice(false);
+          }
+        },
+        onEnd: () => {
+          if (mountedRef.current) {
+            setSpeakingKey((curr) => (curr === key ? null : curr));
+          }
+        },
+        onBlockedOrError: (reason) => {
+          if (!mountedRef.current) return;
+          setSpeakingKey((curr) => (curr === key ? null : curr));
+          if (reason === "not-allowed" || reason === "audio-busy") {
+            setAudioBlockedNotice(true);
+          }
         }
-        utterance.onend = () => {
-          if (mountedRef.current) {
-            setSpeakingKey((curr) => (curr === key ? null : curr));
-          }
-        };
-        utterance.onerror = () => {
-          if (mountedRef.current) {
-            setSpeakingKey((curr) => (curr === key ? null : curr));
-          }
-        };
-        setSpeakingKey(key);
-        window.speechSynthesis.speak(utterance);
-      } catch {
-        setSpeakingKey(null);
-      }
+      });
     },
-    [speechSynthesisSupported, stopSpeechSynthesis]
+    [speechSynthesisSupported]
   );
 
   const handleToggleReadAloud = (key: string, text: string) => {
@@ -504,9 +528,156 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
     speakPromptText(key, text);
   };
 
-  // Automatically read each active written question (or follow-up) aloud when Interviewer Voice is ON
+  const handleConfirmStartViva = useCallback(() => {
+    stopConfirmListening();
+    stopSpeechSynthesis();
+    lastAutoSpokenRef.current = "";
+    setVivaStage("ACTIVE");
+  }, [stopConfirmListening, stopSpeechSynthesis]);
+
+  // One-tap conversational voice confirmation for Lobby ("Ready to start?") OR Next Question
+  const handleStartVoiceConfirmation = useCallback(
+    (mode: "lobby" | "next-question") => {
+      if (isConfirmListening || isRecording || submitting) return;
+      stopSpeechSynthesis();
+      setMicNote(null);
+
+      const SpeechRecCtor = getSpeechRecognitionCtor();
+      if (!SpeechRecCtor) {
+        setMicNote("Voice confirmation is unavailable in this browser. Click the button instead.");
+        return;
+      }
+
+      try {
+        const rec = new SpeechRecCtor();
+        rec.continuous = false;
+        rec.interimResults = true;
+        rec.lang = "en-US";
+        let captured = "";
+
+        rec.onresult = (event: BrowserSpeechRecognitionEvent) => {
+          if (!mountedRef.current) return;
+          let combined = "";
+          for (let i = 0; i < event.results.length; i += 1) {
+            combined += `${event.results[i][0]?.transcript ?? ""} `;
+          }
+          captured = combined.trim();
+          setConfirmTranscript(captured);
+        };
+
+        rec.onerror = () => {
+          stopConfirmListening();
+        };
+
+        rec.onend = () => {
+          const finalUtterance = captured.trim();
+          stopConfirmListening();
+          if (!mountedRef.current || !finalUtterance) return;
+
+          const intent = classifyReadinessIntent(finalUtterance);
+          const name = firstNameOf(candidateName);
+          if (mode === "lobby") {
+            if (intent === "wait") {
+              const waitReply = `No problem at all, ${name}! Finish up anything you're checking in your code, and just say you're ready or click Start Viva whenever you'd like to begin.`;
+              setLobbyMessage(waitReply);
+              if (autoSpeakEnabled && isActiveTab) {
+                speakPromptText("viva-lobby", waitReply);
+              }
+            } else if (intent === "ready") {
+              handleConfirmStartViva();
+            } else {
+              const clarifyReply = `Got it — each question will be shown in writing and read aloud, and you'll respond with your voice. Whenever you're ready to start Question 1, say "I'm ready" or click Start Viva Exam.`;
+              setLobbyMessage(clarifyReply);
+              if (autoSpeakEnabled && isActiveTab) {
+                speakPromptText("viva-lobby", clarifyReply);
+              }
+            }
+          } else if (mode === "next-question" && nextUnansweredQuestion) {
+            if (intent === "wait") {
+              if (autoSpeakEnabled && isActiveTab) {
+                speakPromptText(
+                  "viva-wait",
+                  `Take your time, ${name}. Click Next Question whenever you're ready.`
+                );
+              }
+            } else {
+              handleSelectQuestion(nextUnansweredQuestion.index, true);
+            }
+          }
+        };
+
+        confirmRecRef.current = rec;
+        rec.start();
+        setIsConfirmListening(true);
+        setConfirmTranscript("");
+      } catch {
+        stopConfirmListening();
+      }
+    },
+    [
+      autoSpeakEnabled,
+      candidateName,
+      handleConfirmStartViva,
+      handleSelectQuestion,
+      isActiveTab,
+      isConfirmListening,
+      isRecording,
+      nextUnansweredQuestion,
+      speakPromptText,
+      stopConfirmListening,
+      stopSpeechSynthesis,
+      submitting
+    ]
+  );
+
+  // Speak Lobby greeting ONLY when the candidate actually opens the Voice Viva tab
   useEffect(() => {
-    if (!autoSpeakEnabled || !speechSynthesisSupported || loading || !enabled || isRecording || submitting) {
+    if (
+      !isActiveTab ||
+      vivaStage !== "LOBBY" ||
+      !autoSpeakEnabled ||
+      !speechSynthesisSupported ||
+      loading ||
+      !enabled ||
+      questions.length === 0 ||
+      !lobbyMessage
+    ) {
+      return;
+    }
+    const sig = `${sessionId}:lobby`;
+    if (hasSpokenLobbyRef.current === sig) return;
+    hasSpokenLobbyRef.current = sig;
+    const timer = window.setTimeout(() => {
+      if (mountedRef.current && isActiveTab) {
+        speakPromptText("viva-lobby", lobbyMessage);
+      }
+    }, 140);
+    return () => window.clearTimeout(timer);
+  }, [
+    autoSpeakEnabled,
+    enabled,
+    isActiveTab,
+    loading,
+    lobbyMessage,
+    questions.length,
+    sessionId,
+    speakPromptText,
+    speechSynthesisSupported,
+    vivaStage
+  ]);
+
+  // Automatically read each active written question aloud ONLY when Viva tab is visible AND confirmed ACTIVE
+  useEffect(() => {
+    if (
+      !isActiveTab ||
+      vivaStage !== "ACTIVE" ||
+      !autoSpeakEnabled ||
+      !speechSynthesisSupported ||
+      loading ||
+      !enabled ||
+      isRecording ||
+      submitting
+    ) {
       return;
     }
     if (!activeQuestion) return;
@@ -515,28 +686,34 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
     const speakSignature = `${sessionId}:${activeQuestion.index}:${followUpPrompt ? "fu" : "main"}:${textToSpeak}`;
     if (lastAutoSpokenRef.current === speakSignature) return;
     lastAutoSpokenRef.current = speakSignature;
+    const spokenWithPrefix = followUpPrompt
+      ? `Follow-up question: ${textToSpeak}`
+      : `Question ${activeQuestion.index + 1}. ${textToSpeak}`;
     const timer = window.setTimeout(() => {
-      if (mountedRef.current) {
-        speakPromptText("active-prompt", textToSpeak);
+      if (mountedRef.current && isActiveTab) {
+        speakPromptText("active-prompt", spokenWithPrefix);
       }
-    }, 180);
+    }, 120);
     return () => window.clearTimeout(timer);
   }, [
     activeQuestion,
     autoSpeakEnabled,
     enabled,
     followUpPrompt,
+    isActiveTab,
     isRecording,
     loading,
     sessionId,
     speakPromptText,
     speechSynthesisSupported,
-    submitting
+    submitting,
+    vivaStage
   ]);
 
   const handleStartRecording = async () => {
     if (isRecording || submitting) return;
 
+    stopConfirmListening();
     stopSpeechSynthesis();
     setMicNote(null);
     setSubmitError(null);
@@ -797,20 +974,41 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
       setFollowUpPrompt(null);
       setTranscriptText("");
       clearDraftRecording();
-      if (
-        !resolvedLimitReached &&
-        createdItem.ai_follow_up_question.trim() &&
-        autoSpeakEnabled &&
-        speechSynthesisSupported
-      ) {
-        window.setTimeout(() => {
-          if (mountedRef.current) {
-            speakPromptText(
-              `followup-${createdItem.response_id}`,
-              `Follow-up question: ${createdItem.ai_follow_up_question}`
+
+      // Natural human interviewer spoken response after recording answer
+      if (isActiveTab && autoSpeakEnabled && speechSynthesisSupported) {
+        if (!resolvedLimitReached && createdItem.ai_follow_up_question.trim()) {
+          const fuText = createdItem.ai_follow_up_question.trim();
+          // Pre-mark signature so clicking "Record Follow-Up" doesn't repeat the same audio twice
+          lastAutoSpokenRef.current = `${sessionId}:${activeQuestion.index}:fu:${fuText}`;
+          window.setTimeout(() => {
+            if (mountedRef.current && isActiveTab) {
+              speakPromptText(
+                `followup-${createdItem.response_id}`,
+                `Thanks for explaining that. Quick follow-up: ${fuText}`
+              );
+            }
+          }, 160);
+        } else {
+          const nextQ = questions.find(
+            (q) =>
+              q.index !== activeQuestion.index &&
+              !answeredIndices.has(q.index) &&
+              q.index > activeQuestion.index
+          ) ??
+            questions.find(
+              (q) => q.index !== activeQuestion.index && !answeredIndices.has(q.index)
             );
-          }
-        }, 250);
+          const allDone = res.answered_count >= res.total_questions || !nextQ;
+          const transitionSpeech = allDone
+            ? `That covers all ${res.total_questions} Viva questions — thank you so much for walking me through your work! Whenever your code is ready, click Submit Assessment at the top right to finish.`
+            : `Great, I've recorded your answer for Question ${activeQuestion.index + 1}. Whenever you're ready to move on to Question ${nextQ.index + 1}, click Next Question or confirm with your voice.`;
+          window.setTimeout(() => {
+            if (mountedRef.current && isActiveTab) {
+              speakPromptText(`transition-${createdItem.response_id}`, transitionSpeech);
+            }
+          }, 160);
+        }
       }
       window.setTimeout(() => {
         latestResponseRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -919,6 +1117,8 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
                   setAutoSpeakEnabled(next);
                   if (!next) {
                     stopSpeechSynthesis();
+                  } else if (vivaStage === "LOBBY" && lobbyMessage) {
+                    speakPromptText("viva-lobby", lobbyMessage);
                   } else if (activeQuestion) {
                     speakPromptText("active-prompt", followUpPrompt ?? activeQuestion.question);
                   }
@@ -983,6 +1183,119 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
             <p className="text-[11px] text-slate-500 leading-relaxed">
               No oral explanation questions are configured for this session.
             </p>
+          </div>
+        ) : vivaStage === "LOBBY" ? (
+          <div className="rounded-2xl bg-white border border-indigo-200/80 shadow-[0_2px_10px_rgba(79,70,229,0.08)] p-4 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="relative w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-center shrink-0">
+                  <Mic className="w-4 h-4 text-indigo-600" />
+                  {speakingKey === "viva-lobby" && (
+                    <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
+                    </span>
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[13px] font-semibold text-slate-900">
+                    Technical Viva Interviewer
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {speakingKey === "viva-lobby"
+                      ? "Speaking aloud..."
+                      : isConfirmListening
+                      ? "Listening for your confirmation..."
+                      : `${questions.length} written & spoken questions ready`}
+                  </div>
+                </div>
+              </div>
+
+              {speechSynthesisSupported && (
+                <button
+                  type="button"
+                  onClick={() => handleToggleReadAloud("viva-lobby", lobbyMessage)}
+                  className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 text-[11px] font-medium inline-flex items-center gap-1 shrink-0 transition"
+                >
+                  {speakingKey === "viva-lobby" ? (
+                    <>
+                      <VolumeX className="w-3 h-3" />
+                      <span>Stop</span>
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 className="w-3 h-3" />
+                      <span>Replay</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+
+            {audioBlockedNotice && (
+              <div className="px-3 py-2 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-between gap-2">
+                <span className="text-[11px] text-indigo-800 font-medium">
+                  Tap to hear your interviewer greet you.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => speakPromptText("viva-lobby", lobbyMessage)}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold shrink-0 transition"
+                >
+                  Hear Voice
+                </button>
+              </div>
+            )}
+
+            <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 text-[12.5px] text-slate-800 leading-relaxed">
+              {lobbyMessage}
+            </div>
+
+            {confirmTranscript && (
+              <div className="px-3 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200 text-[11px] text-indigo-800 italic">
+                Heard: &ldquo;{confirmTranscript}&rdquo;
+              </div>
+            )}
+
+            {micNote && (
+              <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800">
+                {micNote}
+              </div>
+            )}
+
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                onClick={handleConfirmStartViva}
+                className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs inline-flex items-center justify-center gap-2 shadow-sm transition"
+              >
+                <span>Yes, Start Viva Exam</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+
+              {speechRecognitionSupported && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    isConfirmListening
+                      ? stopConfirmListening()
+                      : handleStartVoiceConfirmation("lobby")
+                  }
+                  className={`w-full py-2 px-4 rounded-xl border font-semibold text-xs inline-flex items-center justify-center gap-2 transition ${
+                    isConfirmListening
+                      ? "bg-rose-50 border-rose-300 text-rose-700"
+                      : "bg-white hover:bg-slate-50 border-slate-200 text-slate-700"
+                  }`}
+                >
+                  <Mic className="w-3.5 h-3.5" />
+                  <span>
+                    {isConfirmListening
+                      ? "Listening... (Say 'Yes, ready' or 'Wait a minute')"
+                      : "Respond by Voice ('Ready' / 'Need a minute')"}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <>
@@ -1377,20 +1690,43 @@ export const VoiceVivaPanel: React.FC<VoiceVivaPanelProps> = ({
                           <div className="flex items-start gap-2 min-w-0 flex-1">
                             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
                             <p className="text-[11px] font-medium text-emerald-800 leading-relaxed">
-                              Response recorded — question complete. Select the next question when
-                              ready.
+                              {nextUnansweredQuestion
+                                ? `Response recorded — ready for Question ${nextUnansweredQuestion.index + 1} whenever you confirm.`
+                                : "All Voice Viva questions complete! Click Submit Assessment in the top right when ready."}
                             </p>
                           </div>
                           {nextUnansweredQuestion && (
-                            <button
-                              type="button"
-                              disabled={isRecording || submitting}
-                              onClick={() => handleSelectQuestion(nextUnansweredQuestion.index, true)}
-                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] inline-flex items-center gap-1 shrink-0 shadow-sm transition disabled:opacity-50"
-                            >
-                              <span>Next Question</span>
-                              <ArrowRight className="w-3 h-3" />
-                            </button>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {speechRecognitionSupported && (
+                                <button
+                                  type="button"
+                                  disabled={isRecording || submitting}
+                                  onClick={() =>
+                                    isConfirmListening
+                                      ? stopConfirmListening()
+                                      : handleStartVoiceConfirmation("next-question")
+                                  }
+                                  title="Confirm moving to next question by voice"
+                                  className={`px-2 py-1.5 rounded-lg border font-semibold text-[11px] inline-flex items-center gap-1 transition disabled:opacity-50 ${
+                                    isConfirmListening
+                                      ? "bg-rose-50 border-rose-300 text-rose-700"
+                                      : "bg-white hover:bg-emerald-100 border-emerald-300 text-emerald-700"
+                                  }`}
+                                >
+                                  <Mic className="w-3 h-3" />
+                                  <span>{isConfirmListening ? "Listening..." : "Say Ready"}</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isRecording || submitting}
+                                onClick={() => handleSelectQuestion(nextUnansweredQuestion.index, true)}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] inline-flex items-center gap-1 shrink-0 shadow-sm transition disabled:opacity-50"
+                              >
+                                <span>Start Q{nextUnansweredQuestion.index + 1}</span>
+                                <ArrowRight className="w-3 h-3" />
+                              </button>
+                            </div>
                           )}
                         </div>
                       ) : null}

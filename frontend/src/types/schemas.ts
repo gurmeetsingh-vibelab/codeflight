@@ -83,6 +83,11 @@ export const SessionConfigSchema = z.object({
   candidate_api_key: z.string().nullable().optional(),
   ai_prompt_budget: z.number().nullable(),
   ai_token_budget: z.number().nullable(),
+  candidate_id: z.string().nullable().optional(),
+  candidate_name: z.string().nullable().optional(),
+  candidate_email: z.string().nullable().optional(),
+  assessment_id: z.string().nullable().optional(),
+  assessment_title: z.string().nullable().optional(),
   screen_observer_enabled: z.boolean().optional(),
   screen_capture_interval_seconds: z.number().optional(),
   voice_viva_enabled: z.boolean().optional(),
@@ -347,3 +352,26 @@ export const CandidateVoiceSubmitResponseSchema = z.object({
   followups_remaining: z.number().optional()
 });
 export type CandidateVoiceSubmitResponse = z.infer<typeof CandidateVoiceSubmitResponseSchema>;
+
+export const BriefingPhaseSchema = z.enum(["GREETING", "BRIEFING", "QA", "COMPLETED"]);
+export type BriefingPhase = z.infer<typeof BriefingPhaseSchema>;
+
+export const WorkspaceTabHintSchema = z.enum(["problem", "instructions", "voice"]);
+export type WorkspaceTabHint = z.infer<typeof WorkspaceTabHintSchema>;
+
+export interface BriefingTurnMessage {
+  role: "host" | "candidate";
+  text: string;
+}
+
+export const BriefingTurnResponseSchema = z.object({
+  spoken_text: z.string(),
+  display_text: z.string(),
+  next_phase: BriefingPhaseSchema,
+  time_warning: z.boolean().default(false),
+  briefing_remaining_seconds: z.number(),
+  turns_remaining: z.number(),
+  should_open_tab: WorkspaceTabHintSchema.nullable().optional().default(null),
+  engine: z.string().default("fast_host")
+});
+export type BriefingTurnResponse = z.infer<typeof BriefingTurnResponseSchema>;

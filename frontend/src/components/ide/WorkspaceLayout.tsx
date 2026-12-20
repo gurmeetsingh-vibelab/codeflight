@@ -9,9 +9,11 @@ import {
   PanelRightClose,
   GitBranch,
   Sparkles,
-  Mic
+  Mic,
+  Headphones
 } from "lucide-react";
 import {
+  WorkspaceTabHint,
   createFolder,
   deleteFile,
   getDiff,
@@ -22,11 +24,13 @@ import {
   writeFile
 } from "../../api/client";
 import { FileNode, IncidentTicket, SessionConfig } from "../../types/schemas";
+import { stopAllVoiceSpeech } from "../../utils/voiceSpeech";
 import { LeftPanelTab, LeftWorkspacePanel } from "./LeftWorkspacePanel";
 import { CodeEditor, OpenTab } from "./CodeEditor";
 import { BottomConsole, ConsoleTab } from "./BottomConsole";
 import { AiStudioPanel } from "./AiStudioPanel";
 import { ScreenObserverControl } from "./ScreenObserverControl";
+import { VoiceBriefingHost } from "./VoiceBriefingHost";
 import { VoiceVivaPanel } from "./VoiceVivaPanel";
 
 interface Props {
@@ -172,6 +176,16 @@ export const WorkspaceLayout: React.FC<Props> = ({
     total: session.voice_viva_questions?.length ?? 0
   });
 
+  // Agent 1 (Voice Assessment Host / Proctor) opens automatically on fresh exam entry
+  const briefingStorageKey = `codeflight_briefing_done_${session.session_id}`;
+  const [hostOpen, setHostOpen] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem(briefingStorageKey) !== "1";
+    } catch {
+      return true;
+    }
+  });
+
   useEffect(() => {
     setRightOpen(hasRightPanel);
     setRightPanelTab(hasAiAssistant ? "assistant" : "voice");
@@ -179,7 +193,37 @@ export const WorkspaceLayout: React.FC<Props> = ({
       answered: 0,
       total: session.voice_viva_questions?.length ?? 0
     });
+    try {
+      setHostOpen(window.sessionStorage.getItem(`codeflight_briefing_done_${session.session_id}`) !== "1");
+    } catch {
+      setHostOpen(true);
+    }
   }, [session.session_id, hasAiAssistant, hasRightPanel, session.voice_viva_questions?.length]);
+
+  const handleBriefingFinished = useCallback(() => {
+    try {
+      window.sessionStorage.setItem(`codeflight_briefing_done_${session.session_id}`, "1");
+    } catch {
+      // Ignore storage failures in restricted contexts
+    }
+  }, [session.session_id]);
+
+  const handleHostOpenWorkspaceTab = useCallback(
+    (tab: WorkspaceTabHint) => {
+      if (tab === "problem" || tab === "instructions") {
+        setLeftTab(tab);
+        setLeftOpen(true);
+      } else if (tab === "voice" && hasVoiceViva) {
+        setRightPanelTab("voice");
+        setRightOpen(true);
+      }
+    },
+    [hasVoiceViva]
+  );
+
+  // Strict audio exclusivity: Agent 2 (Viva Interviewer) only speaks when its tab is visible AND Agent 1 is closed
+  const isVoiceVivaActive =
+    !hostOpen && rightOpen && (!hasAiAssistant || rightPanelTab === "voice");
 
   const handleVoiceCountChange = useCallback((answered: number, total: number) => {
     setVoiceCounts({ answered, total });
@@ -394,6 +438,8 @@ export const WorkspaceLayout: React.FC<Props> = ({
   };
 
   const handleSubmit = async () => {
+    setHostOpen(false);
+    stopAllVoiceSpeech();
     setSubmitting(true);
     try {
       for (const tab of tabsRef.current) {
@@ -445,15 +491,31 @@ export const WorkspaceLayout: React.FC<Props> = ({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={handleSubmit}
-          disabled={submitting}
-          className="px-3.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold text-xs flex items-center gap-1.5 transition"
-        >
-          <Send className="w-3 h-3" />
-          {submitting ? "Submitting..." : "Submit Assessment"}
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setHostOpen(true)}
+            title="Talk to Assessment Host for instructions, expectations, or format doubts"
+            className={`px-2.5 py-1 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition ${
+              hostOpen
+                ? "bg-indigo-50 border-indigo-300 text-indigo-700"
+                : "bg-white hover:bg-slate-50 border-slate-200 text-slate-700"
+            }`}
+          >
+            <Headphones className="w-3.5 h-3.5 text-indigo-600" />
+            <span>Exam Host</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSubmit}
+            disabled={submitting}
+            className="px-3.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold text-xs flex items-center gap-1.5 transition"
+          >
+            <Send className="w-3 h-3" />
+            {submitting ? "Submitting..." : "Submit Assessment"}
+          </button>
+        </div>
       </header>
 
       {/* Main 3-Column Stretchable IDE Workbench (Floating Rounded Panes) */}
@@ -709,6 +771,8 @@ export const WorkspaceLayout: React.FC<Props> = ({
                       <VoiceVivaPanel
                         sessionId={session.session_id}
                         activeFile={activePath}
+                        isActiveTab={isVoiceVivaActive}
+                        candidateName={session.candidate_name}
                         onAnsweredCountChange={handleVoiceCountChange}
                       />
                     </div>
@@ -723,6 +787,8 @@ export const WorkspaceLayout: React.FC<Props> = ({
                   <VoiceVivaPanel
                     sessionId={session.session_id}
                     activeFile={activePath}
+                    isActiveTab={isVoiceVivaActive}
+                    candidateName={session.candidate_name}
                     onAnsweredCountChange={handleVoiceCountChange}
                     onCollapse={() => setRightOpen(false)}
                   />
@@ -785,6 +851,16 @@ export const WorkspaceLayout: React.FC<Props> = ({
             </button>
           ))}
       </div>
+
+      {/* Agent 1: Human-like Voice Assessment Host / Proctor */}
+      <VoiceBriefingHost
+        session={session}
+        assessmentTitle={assessmentTitle}
+        open={hostOpen}
+        onClose={() => setHostOpen(false)}
+        onOpenWorkspaceTab={handleHostOpenWorkspaceTab}
+        onBriefingFinished={handleBriefingFinished}
+      />
 
       {/* Slim 22px Status Bar */}
       <footer className="h-[22px] px-3 bg-slate-900 text-slate-300 text-[10px] flex items-center justify-between shrink-0">

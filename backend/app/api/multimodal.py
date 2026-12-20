@@ -25,10 +25,43 @@ from app.multimodal import (
     summarize_voice_viva,
     validate_safe_id,
 )
+from app.multimodal.briefing_agent import (
+    BriefingTurnRequest,
+    handle_briefing_turn,
+)
 from app.multimodal.schemas import FollowUpLimitReachedError
 from app.schemas.agent_config import PlatformAgentConfig
 
 router = APIRouter(tags=["multimodal"])
+
+
+@router.post("/api/v1/sessions/{session_id}/voice/briefing/turn")
+async def voice_briefing_turn(
+    session_id: str,
+    payload: BriefingTurnRequest,
+    request: Request,
+) -> dict[str, object]:
+    """Low-latency Voice Assessment Host / Proctor turn (strictly zero Ground Truth access)."""
+    try:
+        validate_safe_id(session_id, label="session_id")
+    except InvalidIdentifierError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    session = await get_session_or_404(session_id, request)
+    repo = get_repo(request)
+    settings = get_app_settings(request)
+
+    # Extract ONLY candidate-visible IncidentTicket (NEVER pass GroundTruthIncident to Briefing Host!)
+    gt = await repo.get_ground_truth(session_id)
+    candidate_ticket = gt.incident_ticket if gt is not None else None
+
+    result = await handle_briefing_turn(
+        session=session,
+        ticket=candidate_ticket,
+        payload=payload,
+        settings=settings,
+    )
+    return result.model_dump(mode="json")
 
 
 async def _get_platform_agent_config(

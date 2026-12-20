@@ -1,5 +1,15 @@
 """Plane A multimodal agents: Continuous Screen Observer and Voice Viva Interviewer."""
 
+from app.multimodal.briefing_agent import (
+    BRIEFING_MAX_QA_TURNS,
+    BRIEFING_SOFT_LIMIT_SECONDS,
+    BriefingPhase,
+    BriefingTurnMessage,
+    BriefingTurnRequest,
+    BriefingTurnResponse,
+    build_initial_greeting,
+    handle_briefing_turn,
+)
 from app.multimodal.schemas import (
     InvalidIdentifierError,
     InvalidMediaError,
@@ -36,8 +46,14 @@ from app.multimodal.voice_agent import (
 __all__ = [
     "ALLOWED_AUDIO_MIME_TO_EXT",
     "ALLOWED_IMAGE_MIME_TO_EXT",
+    "BRIEFING_MAX_QA_TURNS",
+    "BRIEFING_SOFT_LIMIT_SECONDS",
     "MAX_SCREEN_FRAME_BYTES",
     "MAX_VOICE_AUDIO_BYTES",
+    "BriefingPhase",
+    "BriefingTurnMessage",
+    "BriefingTurnRequest",
+    "BriefingTurnResponse",
     "InvalidIdentifierError",
     "InvalidMediaError",
     "MultimodalError",
@@ -50,8 +66,10 @@ __all__ = [
     "VoiceResponseRecord",
     "VoiceRubricScores",
     "VoiceVivaSummary",
+    "build_initial_greeting",
     "build_voice_viva_questions",
     "evaluate_voice_response",
+    "handle_briefing_turn",
     "load_screen_observations",
     "load_voice_responses",
     "observe_screen_event",
