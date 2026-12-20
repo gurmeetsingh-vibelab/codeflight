@@ -25,6 +25,7 @@ from app.api import (
     sandbox_ai,
     sessions,
     terminal,
+    voice_live,
     workspace,
 )
 from app.config import Settings, get_settings
@@ -97,6 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(coach.router)
     app.include_router(evaluation.router)
     app.include_router(terminal.router)
+    app.include_router(voice_live.router)
 
     _mount_frontend_spa(app, active_settings.frontend_dist_dir)
 

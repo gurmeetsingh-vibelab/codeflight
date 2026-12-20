@@ -8,6 +8,7 @@ from app.multimodal.briefing_agent import (
     BriefingTurnRequest,
     BriefingTurnResponse,
     build_initial_greeting,
+    build_live_host_system_instruction,
     handle_briefing_turn,
 )
 from app.multimodal.schemas import (
@@ -67,6 +68,7 @@ __all__ = [
     "VoiceRubricScores",
     "VoiceVivaSummary",
     "build_initial_greeting",
+    "build_live_host_system_instruction",
     "build_voice_viva_questions",
     "evaluate_voice_response",
     "handle_briefing_turn",

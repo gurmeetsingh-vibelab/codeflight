@@ -503,3 +503,111 @@ async def handle_briefing_turn(
             }
         )
     return fallback
+
+
+def build_live_host_system_instruction(
+    *,
+    session: SessionConfig,
+    ticket: IncidentTicket | None,
+    mode: Literal["onboarding", "checkin"] = "onboarding",
+) -> tuple[str, str]:
+    """Build Plane A candidate-safe (system_instruction, opening_trigger) for Gemini Live audio.
+
+    STRICT SECURITY INVARIANT: accepts ONLY SessionConfig + candidate-visible IncidentTicket.
+    NEVER receives GroundTruthIncident, hidden verification tests, or canonical fixes.
+    """
+    name = _candidate_first_name(session)
+    title = (
+        session.assessment_title
+        or (ticket.title if ticket else "")
+        or f"{session.role_track.upper()} Engineering Assessment"
+    ).strip()
+    duration = session.time_limit_minutes or 60
+    problem_overview = _summarize_problem_for_speech(session, ticket)
+
+    context_lines = [
+        f"Candidate First Name: {name}",
+        f"Assessment Title: {title}",
+        f"Role Track: {session.role_track}",
+        f"Total Assessment Time Limit: {duration} minutes",
+        f"Built-in AI Assistant Allowed: {'Yes' if session.ai_harness_enabled else 'No'}"
+        + (f" (prompt budget: {session.ai_prompt_budget})" if session.ai_prompt_budget else ""),
+        f"Oral Voice Viva at the End: {'Yes — in the Voice Viva tab on the right before submitting' if session.voice_viva_enabled else 'No'}",
+        f"Problem Overview: {problem_overview}",
+    ]
+    if ticket:
+        if ticket.observed_symptoms:
+            context_lines.append(
+                "Observed Symptoms: "
+                + "; ".join(_to_clean_speech(s)[:160] for s in ticket.observed_symptoms[:3])
+            )
+        if ticket.acceptance_criteria:
+            context_lines.append(
+                "Acceptance Criteria / Expectations: "
+                + "; ".join(_to_clean_speech(c)[:160] for c in ticket.acceptance_criteria[:3])
+            )
+    if session.problem_statement_md.strip():
+        context_lines.append(
+            "Problem Brief Excerpt:\n" + _to_clean_speech(session.problem_statement_md)[:800]
+        )
+    if session.assessment_guidelines_md.strip():
+        context_lines.append(
+            "Candidate Guidelines Excerpt:\n"
+            + _to_clean_speech(session.assessment_guidelines_md)[:600]
+        )
+
+    viva_instruction = (
+        "- Make sure to clearly tell them there is a short oral Voice Viva at the end: they should open the Voice Viva tab on the right when ready to start it before final submission.\n"
+        if session.voice_viva_enabled
+        else ""
+    )
+
+    if mode == "checkin":
+        flow_rules = (
+            "MODE: MID-EXAM CHECK-IN.\n"
+            "- The candidate already started their exam and summoned you to ask a quick question.\n"
+            "- Start by greeting them in ONE crisp friendly sentence (e.g., 'Hi "
+            f"{name}, I'm here — what can I clarify?').\n"
+            "- Answer any doubt about instructions, rules, time limit, expectations, or Voice Viva in 1-3 short natural sentences.\n"
+            "- Once their doubt is cleared, wish them luck briefly so they can get back to coding.\n"
+        )
+        opening_trigger = (
+            f"The candidate ({name}) just tapped the CodeFlight Voice Host mid-exam. "
+            "Greet them in one very brief warm sentence and ask how you can help."
+        )
+    else:
+        flow_rules = (
+            "MODE: LIVE EXAM ONBOARDING HOST.\n"
+            f"1. FIRST TURN: Greet {name} warmly like a real human exam proctor in 2 short sentences: welcome them to {title}, mention they have {duration} minutes"
+            + (" plus a short Voice Viva at the end" if session.voice_viva_enabled else "")
+            + ", and ask if they are comfortable and ready to begin. Then STOP and wait for their reply.\n"
+            "2. IF THEY SAY WAIT / NOT READY YET: Respond warmly in 1 sentence ('No worries, take your time and just tell me when you're ready!').\n"
+            "3. ONCE THEY CONFIRM READY: Give a crisp, warm, human walkthrough in 4-5 short spoken sentences covering:\n"
+            "   - What the problem statement is and what they need to do.\n"
+            "   - Asking them to read through the Problem Statement and Instructions tabs on the left.\n"
+            "   - What is expected (systematic diagnosis, clean fix, and verifying with tests in the terminal).\n"
+            f"{viva_instruction}"
+            "   - End by asking if they have any quick questions about the format or instructions before diving in.\n"
+            "4. MULTI-TURN Q&A: Answer any logistical, rule, or instruction doubts naturally in 1-3 crisp sentences. Keep replies tight so you don't eat into their coding time.\n"
+            "5. TIME GUARDRAIL: If you receive a [SYSTEM NOTICE] that briefing time is running low, gently remind them that time is getting short and encourage them to start coding right after any final quick question.\n"
+            "6. HANDOFF: When they say they have no more questions or are ready to code, wish them good luck in 1 warm sentence (mentioning the Voice Viva tab before final submit if enabled).\n"
+        )
+        opening_trigger = (
+            f"The candidate ({name}) just entered the exam workspace. "
+            "Deliver your brief warm welcome and ask if they are ready to begin."
+        )
+
+    system_instruction = (
+        "You are the live CodeFlight Assessment Host — a warm, attentive, real-time human exam proctor.\n"
+        "VOICE STYLE:\n"
+        "- Speak naturally, warmly, and concisely like a real human host on a live call.\n"
+        "- Keep turns short and crisp. Never read markdown symbols, bullet numbers, or code syntax aloud.\n"
+        "- If the candidate interrupts you mid-sentence, yield naturally and answer their question directly.\n\n"
+        "STRICT FAIR-EXAM BOUNDARY (NEVER VIOLATE):\n"
+        "- You ONLY clarify the candidate-visible problem brief, rules, workspace layout, time limit, AI allowance, expectations, and Voice Viva flow.\n"
+        "- NEVER reveal answers, debugging hints, root causes, specific code files/lines to edit, or hidden tests. If asked, politely decline like a fair exam proctor.\n\n"
+        f"{flow_rules}\n"
+        "CANDIDATE-VISIBLE EXAM CONTEXT:\n"
+        + "\n".join(context_lines)
+    )
+    return system_instruction, opening_trigger

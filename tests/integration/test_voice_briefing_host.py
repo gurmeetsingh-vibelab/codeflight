@@ -230,3 +230,57 @@ def test_voice_briefing_host_full_human_lifecycle_and_zero_ground_truth_leakage(
             json={"phase": "GREETING", "candidate_message": "hi"},
         )
         assert r_404.status_code == 404
+
+
+def test_voice_live_websocket_validation_fallback_and_zero_ground_truth_prompt(
+    tmp_path: Path,
+) -> None:
+    from app.multimodal import build_live_host_system_instruction
+
+    settings = _make_settings(tmp_path)
+
+    with TestClient(create_app(settings)) as client:
+        session_id, joined = _create_eval_session_via_invite(client)
+
+        # 1. Invalid traversal session_id rejected with error frame
+        with client.websocket_connect("/ws/voice-live/bad..id") as ws:
+            msg = ws.receive_json()
+            assert msg["type"] == "error"
+
+        # 2. Missing session rejected cleanly
+        with client.websocket_connect("/ws/voice-live/00000000-0000-0000-0000-000000000000") as ws:
+            msg = ws.receive_json()
+            assert msg["type"] == "error"
+
+        # 3. Valid session with empty GEMINI_API_KEY sends clean fallback signal
+        with client.websocket_connect(f"/ws/voice-live/{session_id}?mode=onboarding") as ws:
+            msg = ws.receive_json()
+            assert msg["type"] == "fallback"
+            assert msg["reason"] == "live_api_unconfigured"
+
+        # 4. System instruction contains candidate context & zero Ground Truth leakage
+        from app.schemas.incident import IncidentTicket
+        from app.schemas.session import SessionConfig
+
+        session_obj = SessionConfig.model_validate(joined["session"])
+        ticket_obj = IncidentTicket.model_validate(joined["incident_ticket"])
+        sys_inst, trigger = build_live_host_system_instruction(
+            session=session_obj,
+            ticket=ticket_obj,
+            mode="onboarding",
+        )
+        assert "Aarav" in sys_inst
+        assert "45 minutes" in sys_inst
+        assert "Voice Viva" in sys_inst
+        assert "NEVER reveal answers" in sys_inst
+        assert "hidden_verification_suite" not in sys_inst
+        assert "Aarav" in trigger
+
+        checkin_inst, checkin_trigger = build_live_host_system_instruction(
+            session=session_obj,
+            ticket=ticket_obj,
+            mode="checkin",
+        )
+        assert "MID-EXAM CHECK-IN" in checkin_inst
+        assert "mid-exam" in checkin_trigger.lower()
+

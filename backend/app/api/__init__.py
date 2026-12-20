@@ -10,6 +10,7 @@ from app.api import (
     sandbox_ai,
     sessions,
     terminal,
+    voice_live,
     workspace,
 )
 
@@ -23,5 +24,6 @@ __all__ = [
     "sandbox_ai",
     "sessions",
     "terminal",
+    "voice_live",
     "workspace",
 ]
