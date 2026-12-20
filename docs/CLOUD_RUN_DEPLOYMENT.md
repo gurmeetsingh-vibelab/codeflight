@@ -1,6 +1,6 @@
-# CodeFlight / BugForge Enterprise — Google Cloud Run Deployment Guide
+# CodeFlight — Google Cloud Run Deployment Guide
 
-This guide explains **exact, step-by-step instructions** to deploy CodeFlight / BugForge Enterprise to **Google Cloud Run** right now—cleanly, securely, and with zero proxy/WebSocket headaches.
+This guide explains **exact, step-by-step instructions** to deploy **CodeFlight** to **Google Cloud Run** cleanly, securely, and with full WebSocket & persistent storage support.
 
 ---
 

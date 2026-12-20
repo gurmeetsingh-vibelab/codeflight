@@ -268,7 +268,7 @@ class CodeDiffReviewAgent:
             f"Unified Git Diff:\n```diff\n{diff_snapshot.unified_diff[:12000]}\n```"
         )
         default_instructions = (
-            "You are the Plane A Antigravity Code-Diff Review Agent for BugForge Enterprise. "
+            "You are the Plane A Antigravity Code-Diff Review Agent for CodeFlight. "
             "Evaluate patch targeting, test coverage, code hygiene, security/regression risks, "
             "and architectural quality. Respond ONLY with a valid JSON object."
         )

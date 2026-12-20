@@ -1,4 +1,4 @@
-# BugForge Enterprise — System Specification (`docs/SPEC.md`)
+# CodeFlight — System Specification (`docs/SPEC.md`)
 
 **Version:** 1.1.0  
 **Status:** Production Architecture Specification  
@@ -8,7 +8,7 @@
 
 ## 1. Executive Overview & Architectural Principles
 
-**BugForge Enterprise** is a cloud-native, AI-assisted engineering comprehension, training, and hiring evaluation platform spanning seven tracks: **SDE**, **DevOps / SRE**, **Application Security (AppSec)**, **QA / SDET**, **MLOps**, **AIOps**, and **Greenfield (New Project)**.
+**CodeFlight** is a cloud-native, AI-assisted engineering evaluation platform supporting industry and academic tracks including **SDE**, **Full-Stack**, **Frontend**, **Data Engineering**, **DevOps / SRE**, **Security**, **QA / SDET**, **MLOps**, **AIOps**, **Greenfield**, **CS Foundations**, **DSA**, **Systems/OS**, **DBMS/SQL**, and **Software Capstones**.
 
 The platform is governed by four foundational invariants:
 1. **Strict Two-Plane Isolation:**

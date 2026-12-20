@@ -1,4 +1,4 @@
-"""FastAPI application factory for BugForge Enterprise (Cloud Run native PORT=8080)."""
+"""FastAPI application factory for CodeFlight (Cloud Run native PORT=8080)."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    """Create a configured, modular BugForge FastAPI application."""
+    """Create a configured, modular CodeFlight FastAPI application."""
     active_settings = settings or get_settings()
 
     @asynccontextmanager

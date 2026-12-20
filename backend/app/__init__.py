@@ -1,1 +1,1 @@
-"""BugForge Enterprise backend package."""
+"""CodeFlight backend package."""
