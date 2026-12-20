@@ -713,6 +713,29 @@ export async function getSupportedLanguages(): Promise<SupportedLanguagesRespons
 }
 
 export type OrganizerAgentMode = "chat" | "agent";
+export type OrganizerTaskMode =
+  | "auto"
+  | "build"
+  | "debug_fix"
+  | "inject_scenario"
+  | "review_refactor";
+
+export interface AvailableModelItem {
+  id: string;
+  label: string;
+  tier: string;
+}
+
+export interface AvailableModelsResponse {
+  source: string;
+  models: AvailableModelItem[];
+  recommended_coding: string;
+  recommended_chat: string;
+}
+
+export async function listAvailableModels(): Promise<AvailableModelsResponse> {
+  return apiFetch<AvailableModelsResponse>("/api/v1/organizer/models");
+}
 export type AgentEngineKind = "antigravity_sdk" | "gemini_agent_loop" | "deterministic_fallback";
 
 export interface AgentStepCitation {
@@ -837,6 +860,7 @@ export async function chatWithWorkspaceAgent(
   payload: {
     message: string;
     mode: OrganizerAgentMode;
+    task_mode?: OrganizerTaskMode;
     model?: string;
     run_id?: string;
     active_editor_file?: string | null;
@@ -858,6 +882,7 @@ export async function streamChatWithWorkspaceAgent(
   payload: {
     message: string;
     mode: OrganizerAgentMode;
+    task_mode?: OrganizerTaskMode;
     model?: string;
     run_id?: string;
     active_editor_file?: string | null;

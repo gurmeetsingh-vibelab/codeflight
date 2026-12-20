@@ -28,14 +28,17 @@ import {
 import {
   AgentStepCitation,
   AssessmentDossier,
+  AvailableModelItem,
   cancelWorkspaceAgentRun,
   clearWorkspaceAgentHistory,
   ContextMetrics,
   getWorkspaceAgentHistory,
   getWorkspaceAgentMemory,
+  listAvailableModels,
   OrganizerAgentChatResponse,
   OrganizerAgentMessage,
   OrganizerAgentMode,
+  OrganizerTaskMode,
   streamChatWithWorkspaceAgent,
   WorkspaceMemoryState
 } from "../../api/organizerApi";
@@ -71,31 +74,56 @@ interface Props {
   onCollapse: () => void;
 }
 
-const STARTER_PROMPTS: Array<{ label: string; mode: OrganizerAgentMode; prompt: string }> = [
+const STARTER_PROMPTS: Array<{
+  label: string;
+  mode: OrganizerAgentMode;
+  taskMode?: OrganizerTaskMode;
+  prompt: string;
+}> = [
   {
-    label: "Build a sample project with realistic bugs",
+    label: "Build a new project or feature from scratch",
     mode: "agent",
+    taskMode: "build",
     prompt:
-      "Build a clean multi-file project with unit tests, inject 1-2 realistic non-syntax production bugs, verify with tests, and author a natural-language candidate problem statement plus private hidden verification tests."
+      "Build a clean, working multi-file Python service with automated pytest unit tests in this workspace, run the tests, and verify everything passes cleanly."
   },
   {
-    label: "Inject a realistic production bug into this repo",
+    label: "Find & fix bugs in this repository",
     mode: "agent",
+    taskMode: "debug_fix",
     prompt:
-      "Inspect the files in this repository, inject a subtle production defect (no syntax errors), verify the behavior, and write a clear natural-language candidate problem statement and private hidden verification suite."
+      "Inspect the files in this repository, run the test suite, diagnose any bugs or edge-case defects, fix them cleanly, and re-run tests to confirm everything is green."
   },
   {
-    label: "Draft or refine the candidate problem statement",
+    label: "Inject realistic production bugs + assessment brief",
     mode: "agent",
+    taskMode: "inject_scenario",
     prompt:
-      "Review this workspace and write a crisp, natural-language candidate problem statement describing the observed customer/system issue and expected outcomes without leaking code spoilers."
+      "Inspect or build the project in this workspace, inject 1-2 realistic non-syntax production bugs, verify with tests, and save a natural-language candidate problem statement plus private hidden verification tests."
   },
   {
-    label: "Review repo & brainstorm scenarios",
+    label: "Review repo & brainstorm architecture / scenarios",
     mode: "chat",
     prompt:
-      "Inspect this workspace and suggest 3 realistic engineering assessment scenarios tailored to this codebase."
+      "Inspect this workspace and suggest architectural improvements or 3 realistic engineering assessment scenarios tailored to this codebase."
   }
+];
+
+const FALLBACK_MODEL_OPTIONS: AvailableModelItem[] = [
+  { id: "gemini-4-neon", label: "Gemini 4 Neon", tier: "coding" },
+  { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", tier: "coding" },
+  { id: "gemini-3.5-flash", label: "Gemini 3.5 Flash", tier: "balanced" },
+  { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite", tier: "lite" },
+  { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", tier: "coding" },
+  { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", tier: "balanced" }
+];
+
+const TASK_MODE_OPTIONS: Array<{ value: OrganizerTaskMode; label: string }> = [
+  { value: "auto", label: "Auto Orchestrator" },
+  { value: "build", label: "Build / Feature" },
+  { value: "debug_fix", label: "Find & Fix Bugs" },
+  { value: "inject_scenario", label: "Inject Bug & Brief" },
+  { value: "review_refactor", label: "Refactor / Tests" }
 ];
 
 function stepIcon(action: string): React.ReactNode {
@@ -283,6 +311,16 @@ export const WorkspaceAgentPanel: React.FC<Props> = ({
   const [panelTab, setPanelTab] = useState<RightPanelTab>(requestedTab?.tab ?? "agent");
   const [requestedGuideSubTab, setRequestedGuideSubTab] = useState<{ tab: GuideSubTab; nonce: number } | null>(null);
   const [mode, setMode] = useState<OrganizerAgentMode>("agent");
+  const [taskMode, setTaskMode] = useState<OrganizerTaskMode>("auto");
+  const [availableModels, setAvailableModels] = useState<AvailableModelItem[]>(FALLBACK_MODEL_OPTIONS);
+  const [recommendedCodingModel, setRecommendedCodingModel] = useState<string>("gemini-4-neon");
+  const [selectedModel, setSelectedModel] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem("codeflight.workspaceAgentModel") ?? "";
+    } catch {
+      return "";
+    }
+  });
   const [messages, setMessages] = useState<OrganizerAgentMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -321,12 +359,38 @@ export const WorkspaceAgentPanel: React.FC<Props> = ({
 
   useEffect(() => {
     mountedRef.current = true;
+    listAvailableModels()
+      .then((res) => {
+        if (!mountedRef.current) return;
+        if (res.models && res.models.length > 0) {
+          setAvailableModels(res.models);
+        }
+        if (res.recommended_coding) {
+          setRecommendedCodingModel(res.recommended_coding);
+        }
+      })
+      .catch(() => {
+        // Keep curated fallback list
+      });
     return () => {
       mountedRef.current = false;
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
       activeRunIdRef.current = null;
     };
+  }, []);
+
+  const handleModelChange = useCallback((nextModel: string) => {
+    setSelectedModel(nextModel);
+    try {
+      if (nextModel) {
+        window.localStorage.setItem("codeflight.workspaceAgentModel", nextModel);
+      } else {
+        window.localStorage.removeItem("codeflight.workspaceAgentModel");
+      }
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
   }, []);
 
   useEffect(() => {
@@ -463,6 +527,8 @@ export const WorkspaceAgentPanel: React.FC<Props> = ({
         {
           message: prompt,
           mode: activeMode,
+          task_mode: activeMode === "agent" ? taskMode : "auto",
+          model: selectedModel || undefined,
           run_id: runId,
           active_editor_file: activeEditorFile
         },
@@ -923,24 +989,63 @@ export const WorkspaceAgentPanel: React.FC<Props> = ({
                 placeholder={mode === "agent" ? "Describe what to build, edit, or inject into this workspace..." : "Ask a question, review files, or plan your assessment scenario..."}
                 className="w-full px-3.5 pt-2.5 pb-1.5 text-[13px] bg-transparent text-slate-900 placeholder:text-slate-400 focus:outline-none resize-none leading-relaxed"
               />
-              <div className="px-2.5 py-2 flex items-center justify-between gap-2">
-                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-200/60 text-xs">
-                  <button type="button" onClick={() => setMode("agent")} className={`px-2.5 py-1 rounded-md inline-flex items-center gap-1.5 transition ${mode === "agent" ? "bg-white text-slate-900 shadow-sm font-medium" : "text-slate-600 hover:text-slate-900"}`}>
-                    <Code2 className="w-3.5 h-3.5 text-indigo-600" />
-                    Coding Agent
-                  </button>
-                  <button type="button" onClick={() => setMode("chat")} className={`px-2.5 py-1 rounded-md inline-flex items-center gap-1.5 transition ${mode === "chat" ? "bg-white text-slate-900 shadow-sm font-medium" : "text-slate-600 hover:text-slate-900"}`}>
-                    <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
-                    Chat &amp; Plan
-                  </button>
+              <div className="px-2.5 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                  <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-200/60 text-xs">
+                    <button type="button" onClick={() => setMode("agent")} className={`px-2.5 py-1 rounded-md inline-flex items-center gap-1.5 transition ${mode === "agent" ? "bg-white text-slate-900 shadow-sm font-medium" : "text-slate-600 hover:text-slate-900"}`}>
+                      <Code2 className="w-3.5 h-3.5 text-indigo-600" />
+                      Coding Agent
+                    </button>
+                    <button type="button" onClick={() => setMode("chat")} className={`px-2.5 py-1 rounded-md inline-flex items-center gap-1.5 transition ${mode === "chat" ? "bg-white text-slate-900 shadow-sm font-medium" : "text-slate-600 hover:text-slate-900"}`}>
+                      <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
+                      Chat &amp; Plan
+                    </button>
+                  </div>
+
+                  {/* Live Model Selector */}
+                  <select
+                    aria-label="Select Gemini model"
+                    title="Choose model for this turn (discovered live from your API key)"
+                    value={selectedModel}
+                    disabled={sending}
+                    onChange={(e) => handleModelChange(e.target.value)}
+                    className="h-7 max-w-[165px] px-2 rounded-lg bg-white border border-[#e4e7ec] hover:border-indigo-300 text-[11px] font-medium text-slate-700 focus:outline-none focus:border-indigo-500 transition truncate"
+                  >
+                    <option value="">
+                      Auto ({mode === "agent" ? recommendedCodingModel : "fast chat"})
+                    </option>
+                    {availableModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.id}
+                      </option>
+                    ))}
+                  </select>
+
+                  {/* Orchestrator Task Focus Selector (Coding Agent Mode) */}
+                  {mode === "agent" && (
+                    <select
+                      aria-label="Orchestrator task focus"
+                      title="Steer Coding Agent focus or leave on Auto Orchestrator for any engineering task"
+                      value={taskMode}
+                      disabled={sending}
+                      onChange={(e) => setTaskMode(e.target.value as OrganizerTaskMode)}
+                      className="h-7 max-w-[150px] px-2 rounded-lg bg-white border border-[#e4e7ec] hover:border-indigo-300 text-[11px] font-medium text-slate-700 focus:outline-none focus:border-indigo-500 transition truncate"
+                    >
+                      {TASK_MODE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
                 {sending ? (
-                  <button type="button" onClick={handleStopRun} title="Stop current run" className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/90 text-xs font-medium inline-flex items-center gap-1.5 transition">
+                  <button type="button" onClick={handleStopRun} title="Stop current run" className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/90 text-xs font-medium inline-flex items-center gap-1.5 transition shrink-0">
                     <Square className="w-3 h-3 fill-current" />
                     Stop
                   </button>
                 ) : (
-                  <button type="button" disabled={!input.trim()} onClick={() => sendMessage()} className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-35 text-white text-xs font-medium inline-flex items-center gap-1.5 transition">
+                  <button type="button" disabled={!input.trim()} onClick={() => sendMessage()} className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-35 text-white text-xs font-medium inline-flex items-center gap-1.5 transition shrink-0">
                     <Send className="w-3.5 h-3.5" />
                     Send
                   </button>

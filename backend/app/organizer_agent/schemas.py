@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from app.schemas.common import utc_now
 
 OrganizerAgentMode = Literal["chat", "agent"]
+OrganizerTaskMode = Literal["auto", "build", "debug_fix", "inject_scenario", "review_refactor"]
 AgentEngineKind = Literal["antigravity_sdk", "gemini_agent_loop", "deterministic_fallback"]
 StepStatus = Literal["done", "error", "info"]
 
@@ -50,6 +51,7 @@ class OrganizerAgentChatRequest(BaseModel):
 
     message: str = Field(min_length=1, max_length=8000)
     mode: OrganizerAgentMode = "agent"
+    task_mode: OrganizerTaskMode = "auto"
     model: str | None = Field(default=None, max_length=120)
     run_id: str | None = Field(default=None, max_length=120)
     active_editor_file: str | None = Field(default=None, max_length=512)

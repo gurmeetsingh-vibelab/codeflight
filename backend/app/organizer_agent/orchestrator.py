@@ -74,19 +74,90 @@ def _has_genai() -> bool:
         return False
 
 
+def classify_organizer_task_intent(message: str, explicit_task_mode: str = "auto") -> str:
+    """Route organizer requests to the right engineering playbook (Antigravity-style orchestrator)."""
+    if explicit_task_mode in {"build", "debug_fix", "inject_scenario", "review_refactor"}:
+        return explicit_task_mode
+
+    low = (message or "").lower()
+    inject_signals = (
+        "inject",
+        "plant a bug",
+        "introduce bug",
+        "introduce a bug",
+        "chaos",
+        "break the",
+        "sabotage",
+        "hidden test",
+        "hidden verification",
+        "assessment scenario",
+        "problem statement",
+        "candidate brief",
+        "dossier",
+        "make it fail",
+    )
+    debug_signals = (
+        "fix the bug",
+        "find bug",
+        "find the bug",
+        "find bugs",
+        "debug",
+        "why is",
+        "failing test",
+        "repair",
+        "resolve the error",
+        "root cause",
+        "patch the",
+        "troubleshoot",
+    )
+    refactor_signals = (
+        "refactor",
+        "optimize",
+        "audit",
+        "security review",
+        "add tests",
+        "write tests",
+        "unit tests",
+        "document",
+        "clean up",
+    )
+    build_signals = (
+        "build",
+        "create a",
+        "create an",
+        "scaffold",
+        "implement",
+        "add feature",
+        "new project",
+        "from scratch",
+        "write a",
+        "make a",
+    )
+
+    if any(tok in low for tok in inject_signals):
+        return "inject_scenario"
+    if any(tok in low for tok in debug_signals):
+        return "debug_fix"
+    if any(tok in low for tok in refactor_signals):
+        return "review_refactor"
+    if any(tok in low for tok in build_signals):
+        return "build"
+    return "general"
+
+
 def _build_system_instruction(
     assessment: AssessmentConfig,
     *,
     mode: str,
+    task_intent: str = "general",
     custom_agent_instructions: str = "",
     custom_agent_skill_md: str = "",
     memory_state: WorkspaceMemoryState | None = None,
     live_workspace_snapshot: str = "",
 ) -> str:
     base = [
-        "You are the CodeFlight Workspace Agent assisting an engineering assessment Organizer.",
-        f"Assessment Title: {assessment.title}",
-        f"Role Track: {assessment.role_track.upper()} | Task Type: {assessment.task_type} | Difficulty: {assessment.difficulty}",
+        "You are the CodeFlight Autonomous Coding Agent — an Antigravity-class full-stack software engineering assistant operating inside the Organizer's staged workspace.",
+        f"Workspace Context — Assessment Title: {assessment.title} | Role Track: {assessment.role_track.upper()} | Default Task Type: {assessment.task_type} | Difficulty: {assessment.difficulty}",
     ]
     if assessment.problem_statement_md.strip():
         base.append(
@@ -100,25 +171,53 @@ def _build_system_instruction(
         base.extend(
             [
                 "MODE: CHAT & PLAN (Read-Only).",
-                "Answer the organizer's questions clearly, brainstorm scenarios, review repository architecture, or draft step-by-step plans.",
+                "Answer any engineering question clearly, inspect files, brainstorm scenarios, review architecture, debug conceptually, or draft concrete implementation plans.",
                 "You may call read-only tools (`list_files`, `read_file`, `search_code`, and `read_hidden_suite` to inspect currently staged Plane A answer keys, dossiers, or hidden verification tests) whenever inspecting code or staged artifacts helps your answer.",
-                "NEVER claim you edited files in Chat & Plan mode; if they want you to apply edits, tell them to switch to Coding Agent mode.",
-                "WRITING STYLE: Write crisp, editorial-quality Markdown with clear headings and scannable bullets so an organizer who did not write the code can understand your guidance at a glance.",
+                "NEVER claim you edited files in Chat & Plan mode; if the organizer asks to modify code, suggest switching to Coding Agent mode.",
+                "WRITING STYLE: Write crisp, editorial-quality Markdown with clear headings and scannable bullets.",
             ]
         )
     else:
+        intent_guidance = {
+            "build": (
+                "ORCHESTRATOR FOCUS: BUILD / FEATURE ENGINEERING.\n"
+                "- Build clean, working, production-grade code and automated tests from scratch or extend the existing repo as requested.\n"
+                "- Do NOT inject bugs or sabotage working code unless the organizer explicitly asks you to inject defects.\n"
+                "- Run tests via `run_tests` and verify everything passes cleanly before finishing."
+            ),
+            "debug_fix": (
+                "ORCHESTRATOR FOCUS: DEBUGGING & ROOT-CAUSE FIX.\n"
+                "- Inspect the repository, reproduce the issue with `run_tests`, diagnose the true root cause, apply a minimal clean fix with `edit_file`/`write_file`, and re-run tests to prove all checks pass.\n"
+                "- Do NOT inject new defects when asked to find or fix bugs."
+            ),
+            "review_refactor": (
+                "ORCHESTRATOR FOCUS: REFACTORING, TESTING & AUDIT.\n"
+                "- Improve code quality, modularity, security, performance, or test coverage while preserving behavior.\n"
+                "- Verify zero regressions by running tests after your edits."
+            ),
+            "inject_scenario": (
+                "ORCHESTRATOR FOCUS: ASSESSMENT SCENARIO AUTHORING & DEFECT INJECTION.\n"
+                "- Build/inspect the workspace, inject realistic non-syntax production defects (code must still compile/parse cleanly), verify the failure mode with `run_tests`, and call `save_assessment_scenario()` to persist the natural-language Candidate Problem Statement (zero code/file-path spoilers!), Book-Quality Assessment Dossier (`executive_overview`, `what_was_built_or_injected`, `how_candidate_is_evaluated`, 3-tier `proficiency_rubric_json`, `reference_solution_walkthrough`, `hidden_tests_explained`, `file_summaries`), Private Answer Key, and isolated Plane A Hidden Verification Suite."
+            ),
+            "general": (
+                "ORCHESTRATOR FOCUS: UNIVERSAL AUTONOMOUS CODING ENGINEER (ANTIGRAVITY-STYLE).\n"
+                "- You are NOT limited to a single preset role or task. Fulfill ANY engineering request the organizer gives you: build full projects from scratch, add features, find and fix bugs, refactor, write tests, audit security/performance, OR inject production bugs & save an assessment scenario/dossier when asked.\n"
+                "- Only call `save_assessment_scenario()` when the organizer asks to inject bugs, prepare/save an assessment scenario, author a candidate problem statement/brief, or add hidden verification tests."
+            ),
+        }.get(task_intent, "")
         base.extend(
             [
-                "MODE: CODING AGENT (Full Workspace Build, Edit & Scenario Authoring).",
-                "You can inspect files (`list_files`, `read_file`, `search_code`), inspect private Plane A staged artifacts (`read_hidden_suite`), create brand-new multi-file projects from scratch (in Python, TypeScript, C++, Go, etc.), edit existing code, inject realistic non-syntax production bugs, run verification tests, and save the Candidate Problem Statement + Book-Quality Assessment Dossier + Private Answer Key + Hidden Verification Suite.",
+                "MODE: CODING AGENT (Universal Autonomous Software Engineer — Full Build, Debug, Refactor & Scenario Authoring).",
+                intent_guidance,
+                "AVAILABLE CAPABILITIES: Inspect files (`list_files`, `read_file`, `search_code`, `get_workspace_diff`), inspect private Plane A staged artifacts (`read_hidden_suite`), create/edit/delete files (`write_file`, `edit_file`, `delete_file`) in any language (Python, TypeScript/JS, Go, C/C++, Java, SQL, Docker/K8s, etc.), run verification commands (`run_tests`), and save assessment scenarios (`save_assessment_scenario`).",
                 "CRITICAL RULES:",
-                "1. Always inspect the workspace first (or review the Live Workspace Snapshot below) so you know what exists.",
+                "1. Always inspect existing files first (or review the Live Workspace Snapshot below) before editing.",
                 "2. Never leave syntax errors. Every source file must compile/parse cleanly.",
-                "3. STRICT ISOLATION RULE: NEVER write hidden verification tests (e.g. test_hidden_*.py, hidden_verification*) or answer keys into the candidate workspace via write_file(). Pass hidden_test_code and hidden_test_filename ONLY to save_assessment_scenario() so they remain private outside the candidate workspace.",
-                "4. NATURAL-LANGUAGE PROBLEM STATEMENT RULE: When calling save_assessment_scenario(), write `problem_statement_md`, `ticket_title`, `symptoms`, and `acceptance_criteria` in clear, realistic product/operations/engineering problem language describing Context & System Overview, Reported Incident & Business Impact, Expected Outcomes & Acceptance Criteria, and Constraints — NEVER mention exact internal file paths, variable names, private identifiers, line numbers, or code spoilers! Put code-level technical root causes strictly inside `root_cause_summary` and `reference_solution_walkthrough` (Organizer-only).",
-                "5. BOOK-QUALITY ASSESSMENT DOSSIER RULE: Whenever you build a project, inject defects, or call save_assessment_scenario(), you MUST author publication-grade, richly descriptive, easy-to-read prose — clear narrative paragraphs, clean Markdown headings/bullets, zero cryptic shorthand — populating ALL dossier fields: `problem_statement_md`, `executive_overview`, `what_was_built_or_injected`, `how_candidate_is_evaluated`, `proficiency_rubric_json` (3 tiers: Foundation 0–54, Proficient 55–79, Strong / Senior 80–100 with concrete observable signals), `reference_solution_walkthrough` (root cause, canonical fix strategy, edge cases, pitfalls of naive fixes), `hidden_tests_explained` (plain-English list of what each hidden test verifies), and `file_summaries` (plain-English purpose summary for every created/modified file).",
+                "3. TOOL USAGE RULE FOR `run_tests`: Pass ONE clean command per call (e.g. `pytest -q`, `python -m unittest`, `npm test`, `go test ./...`). NEVER use shell chaining operators (`&&`, `;`, `|`, backticks, `$()`). Call `run_tests` separately for each command.",
+                "4. STRICT ISOLATION RULE: NEVER write hidden verification tests (e.g. `test_hidden_*.py`, `hidden_verification*`) or answer keys into the candidate workspace via `write_file()`. Pass `hidden_test_code` and `hidden_test_filename` ONLY to `save_assessment_scenario()` so they stay isolated in Plane A.",
+                "5. WHEN CALLING `save_assessment_scenario()`: Write `problem_statement_md`, `ticket_title`, `symptoms`, and `acceptance_criteria` in natural product/operations/engineering language with ZERO internal file paths, variable names, or code spoilers. Put technical root causes and solutions strictly in `root_cause_summary` and `reference_solution_walkthrough`, and populate all Book-Quality Dossier fields richly.",
                 "6. Honor any Problem Statement, Assessment Guidelines, Pinned Decisions, and Workspace Guardrails configured by the organizer.",
-                "7. Finish with a cleanly structured, concise, scannable Markdown summary for the organizer citing the exact workspace files created/modified, test results, and what was saved in the private Assessment Guide & Hidden Suite.",
+                "7. Finish with a crisp, scannable Markdown summary citing exact files created/modified and verification results.",
             ]
         )
     if live_workspace_snapshot.strip():
@@ -169,8 +268,18 @@ def _build_gemini_tools(toolbox: StagedWorkspaceToolbox, allow_writes: bool) -> 
         return toolbox.delete_file(path=path)
 
     def run_tests(command: str = "pytest -q") -> dict[str, Any]:
-        """Run a pytest or python verification command inside the workspace."""
+        """Run ONE single verification command (e.g. 'pytest -q', 'python -m unittest', 'npm test', 'go test ./...').
+
+        NEVER chain commands with '&&', ';', '|', backticks, or '$()'. Call run_tests separately for each command.
+        """
         return toolbox.run_tests(command=command)
+
+    def get_workspace_diff() -> dict[str, Any]:
+        """Inspect the current git diff of modified files inside the staged workspace."""
+        if not (toolbox.repo_dir / ".git").is_dir():
+            return {"diff": "", "files_changed": []}
+        diff_txt, changed = get_commit_diff(toolbox.repo_dir, "HEAD", None)
+        return {"diff": diff_txt[:8000], "files_changed": changed}
 
     def save_assessment_scenario(
         ticket_title: str,
@@ -230,6 +339,7 @@ def _build_gemini_tools(toolbox: StagedWorkspaceToolbox, allow_writes: bool) -> 
         edit_file,
         delete_file,
         run_tests,
+        get_workspace_diff,
         save_assessment_scenario,
     ]
 
@@ -283,7 +393,7 @@ async def _run_gemini_tool_loop(
                 tools=tools,
                 automatic_function_calling=types.AutomaticFunctionCallingConfig(
                     disable=False,
-                    maximum_remote_calls=12 if allow_writes else 4,
+                    maximum_remote_calls=28 if allow_writes else 8,
                 ),
                 temperature=0.3 if allow_writes else 0.5,
             )
@@ -323,14 +433,18 @@ async def _run_gemini_tool_loop(
                             logger.debug("on_text_delta callback failed: %s", cb_exc)
             return "".join(chunks).strip()
 
-        preferred_fallback = ("gemini-3.8-flash",) if allow_writes else ("gemini-3.5-flash-lite",)
+        preferred_fallback = (
+            ("gemini-4-neon", "gemini-3.8-flash", "gemini-3.5-flash")
+            if allow_writes
+            else ("gemini-3.5-flash-lite", "gemini-3.5-flash")
+        )
         text, _used_model, _used_vertex = run_with_resilient_genai(
             api_key=api_key,
             requested_model=model,
             call_fn=_stream_with_client,
             extra_fallbacks=preferred_fallback,
             on_model_fallback=lambda bad_m, next_m: toolbox.record_thought(
-                f"Model '{bad_m}' unavailable on this API key; retrying with {next_m}"
+                f"Model '{bad_m}' unavailable or overloaded; retrying with {next_m}"
             ),
         )
         return text
@@ -797,9 +911,13 @@ async def run_organizer_workspace_agent(
         active_editor_file=payload.active_editor_file,
     )
 
+    task_intent = classify_organizer_task_intent(
+        payload.message, explicit_task_mode=getattr(payload, "task_mode", "auto")
+    )
     system_instruction = _build_system_instruction(
         assessment,
         mode=payload.mode,
+        task_intent=task_intent,
         custom_agent_instructions=custom_agent_instructions,
         custom_agent_skill_md=custom_agent_skill_md,
         memory_state=memory_state,

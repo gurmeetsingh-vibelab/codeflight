@@ -84,6 +84,15 @@ async def organizer_ai_status(request: Request, probe: bool = False) -> dict[str
     return status
 
 
+@router.get("/models")
+async def organizer_available_models(request: Request) -> dict[str, object]:
+    """Return live generative Gemini models available on the configured API key."""
+    from app.adk.genai_client import list_available_gemini_models
+
+    settings = get_app_settings(request)
+    return await asyncio.to_thread(list_available_gemini_models, settings.gemini_api_key)
+
+
 @router.get("/languages")
 async def organizer_supported_languages() -> dict[str, object]:
     """Return all supported evaluation languages and live runtime availability."""

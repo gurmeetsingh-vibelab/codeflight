@@ -393,7 +393,7 @@ def test_run_gemini_tool_loop_uses_chats_stream_not_generate_content_and_fallbac
     call = recorded_create_calls[0]
     assert call["model"] == "gemini-3.8-flash"
     assert call["config"].automatic_function_calling.disable is False
-    assert call["config"].automatic_function_calling.maximum_remote_calls == 12
+    assert call["config"].automatic_function_calling.maximum_remote_calls == 28
     assert len(call["history"]) == 2
     assert call["history"][0].role == "user"
     assert call["history"][1].role == "model"
