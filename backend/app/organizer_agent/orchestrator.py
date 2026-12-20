@@ -783,8 +783,10 @@ def _run_deterministic_existing_repo(
     toolbox.ground_truth_dir.mkdir(parents=True, exist_ok=True)
     suite_dir = toolbox.ground_truth_dir / "hidden_verification_suite"
     suite_dir.mkdir(parents=True, exist_ok=True)
-    for rel_path, content in output.hidden_test_files.items():
+    for rel_path, content in output.hidden_suite_files.items():
         target = (suite_dir / rel_path).resolve()
+        if not target.is_relative_to(suite_dir.resolve()):
+            continue
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
 
