@@ -80,6 +80,14 @@ def _is_auth_mode_error(exc: Exception) -> bool:
     return any(marker in msg for marker in _AUTH_ERROR_MARKERS)
 
 
+def _is_transient_overload(exc: Exception) -> bool:
+    msg = str(exc)
+    return any(
+        marker in msg
+        for marker in ("503", "UNAVAILABLE", "overloaded", "high demand", "429", "RESOURCE_EXHAUSTED")
+    )
+
+
 def _is_model_not_found(exc: Exception) -> bool:
     msg = str(exc)
     return "NOT_FOUND" in msg or "404" in msg or "not found" in msg.lower()
@@ -133,10 +141,12 @@ def run_with_resilient_genai(
                 return result, model_id, vertex_mode
             except Exception as exc:
                 last_exc = exc
-                if _is_model_not_found(exc):
+                if _is_model_not_found(exc) or _is_transient_overload(exc):
+                    reason = "unavailable" if _is_model_not_found(exc) else "overloaded (503/429)"
                     logger.info(
-                        "Gemini model '%s' unavailable (vertexai=%s); trying next fallback",
+                        "Gemini model '%s' %s (vertexai=%s); trying next fallback",
                         model_id,
+                        reason,
                         vertex_mode,
                     )
                     if on_model_fallback is not None and idx + 1 < len(models):

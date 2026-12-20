@@ -169,9 +169,12 @@ async def run_adk_structured_agent(
                 except Exception as retry_exc:  # noqa: BLE001
                     last_exc = retry_exc
                     msg = str(retry_exc)
-            if "NOT_FOUND" in msg or "404" in msg:
+            if any(
+                tok in msg
+                for tok in ("NOT_FOUND", "404", "503", "UNAVAILABLE", "high demand", "429", "RESOURCE_EXHAUSTED")
+            ):
                 logger.info(
-                    "ADK agent %s model=%s unavailable; trying next fallback",
+                    "ADK agent %s model=%s unavailable/overloaded; trying next fallback",
                     agent_name,
                     candidate_model,
                 )
